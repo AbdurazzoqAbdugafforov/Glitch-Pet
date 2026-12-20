@@ -13,12 +13,18 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import crypto from 'node:crypto';
 import { PlayerAuthGuard } from '../../common/auth.guard';
 import { PersistenceService } from '../../common/persistence.service';
 import { telegramWebhookSecret } from '../../common/platform-env';
 import { BotService } from '../bot/bot.service';
 import { GiftsService } from './gifts.service';
 import { TelegramGiftAdapter } from './telegram-gift.adapter';
+
+function safeEqual(a: string, b: string): boolean {
+  const h = (v: string) => crypto.createHash('sha256').update(v).digest();
+  return crypto.timingSafeEqual(h(a), h(b));
+}
 
 @Controller('v1')
 export class GiftsController {
@@ -82,8 +88,8 @@ export class GiftsController {
   @Post('sandbox/payments/:redemptionId/confirm')
   @UseGuards(PlayerAuthGuard)
   async confirmSandboxPayment(@Req() req: any, @Param('redemptionId') redemptionId: string) {
-    if (process.env.SANDBOX_MODE !== 'true' && process.env.NODE_ENV === 'production') {
-      throw new ForbiddenException('SANDBOX_PAYMENTS_DISABLED_IN_PRODUCTION');
+    if (process.env.SANDBOX_MODE !== 'true') {
+      throw new ForbiddenException('SANDBOX_PAYMENTS_DISABLED');
     }
     const order = this.gifts.getOrderById(req.player.id, redemptionId);
     return this.gifts.handleSuccessfulStarPayment({
@@ -105,13 +111,24 @@ export class GiftsController {
     @Body() update: any,
   ) {
     const expectedSecret = telegramWebhookSecret();
-    if (expectedSecret && secretHeader !== expectedSecret) {
+    // Without a configured secret only sandbox may accept updates (production requires one).
+    if (!expectedSecret && process.env.SANDBOX_MODE !== 'true') {
+      throw new UnauthorizedException('TELEGRAM_WEBHOOK_SECRET_NOT_CONFIGURED');
+    }
+    if (expectedSecret && !safeEqual(String(secretHeader ?? ''), expectedSecret)) {
       throw new UnauthorizedException('INVALID_TELEGRAM_WEBHOOK_SECRET');
     }
 
     if (update?.pre_checkout_query) {
-      await this.telegramAdapter.answerPreCheckoutQuery(update.pre_checkout_query.id, true);
-      return { ok: true, handled: 'pre_checkout_query' };
+      const q = update.pre_checkout_query;
+      const check = this.gifts.checkPreCheckout({
+        invoicePayload: q.invoice_payload,
+        totalAmount: q.total_amount,
+        currency: q.currency,
+        fromTelegramId: q.from?.id,
+      });
+      await this.telegramAdapter.answerPreCheckoutQuery(q.id, check.ok, check.ok ? undefined : check.error);
+      return { ok: true, handled: 'pre_checkout_query', accepted: check.ok };
     }
 
     const payment = update?.message?.successful_payment;

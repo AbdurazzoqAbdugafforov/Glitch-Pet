@@ -23,6 +23,30 @@ import { hashPasswordArgon2id } from './crypto';
 // DOMAIN ENTITIES (MIRRORING PRISMA POSTGRESQL SCHEMA)
 // ============================================================================
 
+/** The demo sponsor's webhook secret is published in this repo; never trust it in production. */
+export const DEMO_SPONSOR_SECRET = 'sponsor_secret_ton_arcade_2026';
+
+function isDemoEnv(): boolean {
+  return !(process.env.NODE_ENV === 'production' && process.env.SANDBOX_MODE !== 'true');
+}
+
+/**
+ * Production guard for sponsors loaded from the database: one with the public demo secret or a
+ * short secret is switched off and given a random secret. Returns how many were disabled.
+ */
+export function disableWeakSponsorSecrets(sponsors: Map<string, SponsorRecord>): number {
+  if (isDemoEnv()) return 0;
+  let n = 0;
+  for (const sp of sponsors.values()) {
+    if (sp.webhookSecret === DEMO_SPONSOR_SECRET || (sp.webhookSecret || '').length < 32) {
+      sp.webhookSecret = crypto.randomBytes(32).toString('hex');
+      if (sp.isActive) n++;
+      sp.isActive = false;
+    }
+  }
+  return n;
+}
+
 export interface UserRecord {
   id: string;
   telegramId: string;
@@ -47,6 +71,9 @@ export interface UserRecord {
   totalExpeditions: number;
   totalCareActions: number;
   totalTaps?: number;
+  /** Tap rate limiter state (token bucket). */
+  tapBudget?: number;
+  tapRefillAtMs?: number;
   totalBoostUpgrades?: number;
   boosts?: UserBoostsState;
   daily: ActivityCounters & { period: string }; // UTC YYYY-MM-DD
@@ -962,10 +989,12 @@ export class StoreService {
       name: 'TON Arcade Labs',
       websiteUrl: 'https://tonarcade.example',
       contactEmail: 'partners@tonarcade.example',
-      webhookSecret: 'sponsor_secret_ton_arcade_2026',
+      // Demo secret is public (it is in this repo): outside sandbox the sponsor gets a random,
+      // unknown secret and starts inactive, so nobody can sign conversions for it.
+      webhookSecret: isDemoEnv() ? DEMO_SPONSOR_SECRET : crypto.randomBytes(32).toString('hex'),
       budgetUsd: 5000,
       spentUsd: 640,
-      isActive: true,
+      isActive: isDemoEnv(),
       createdAt: new Date().toISOString(),
     };
     this.sponsors.set(sponsor.id, sponsor);

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -95,6 +96,9 @@ export class AdminController {
   @Patch('missions/:id/status')
   @RequirePermission('missions:write')
   toggleMission(@Req() req: any, @Param('id') id: string, @Body() body: { status: 'ACTIVE' | 'PAUSED' | 'ENDED' }) {
+    if (!['ACTIVE', 'PAUSED', 'ENDED'].includes(body?.status)) {
+      throw new BadRequestException('INVALID_MISSION_STATUS');
+    }
     const m = this.store.missions.get(id);
     if (m) {
       m.status = body.status;

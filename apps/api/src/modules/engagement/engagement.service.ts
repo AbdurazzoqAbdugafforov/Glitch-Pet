@@ -12,6 +12,7 @@ import {
   CurrencyCode,
   MissionType,
   MissionVerificationMethod,
+  UserStatus,
   calculateMood,
 } from '@glitch-pet/shared';
 import crypto from 'node:crypto';
@@ -172,11 +173,43 @@ export class EngagementService {
     if (!verifyHmacSignature(params.rawPayload, sponsor.webhookSecret, params.signatureHex)) {
       throw new UnauthorizedException('INVALID_WEBHOOK_SIGNATURE');
     }
-    return this.payoutMissionConversion({
-      missionId: params.missionId,
-      userId: params.userId,
-      conversionId: params.conversionId,
-      verifiedBy: `sponsor:${sponsor.id}`,
+    // A valid signature only covers this sponsor's own active webhook missions, for a real
+    // player, within the mission's per-user and global caps.
+    const conversionId = String(params.conversionId ?? '');
+    if (!conversionId || conversionId.length > 128) throw new BadRequestException('INVALID_CONVERSION_ID');
+    const user = this.store.users.get(String(params.userId ?? ''));
+    if (!user || user.status === UserStatus.SUSPENDED) throw new NotFoundException('USER_NOT_FOUND');
+    const mission = this.store.missions.get(String(params.missionId ?? ''));
+    const missionSponsor = mission
+      ? String((mission.verificationConfig as any)?.sponsorId ?? mission.sponsorCampaignId ?? '')
+      : '';
+    if (
+      !mission ||
+      mission.status !== 'ACTIVE' ||
+      mission.verificationMethod !== MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION ||
+      missionSponsor !== sponsor.id
+    ) {
+      throw new NotFoundException('MISSION_NOT_FOUND');
+    }
+    return this.store.withLock(`mission:${user.id}:${mission.id}`, async () => {
+      if (this.store.missionConversionIds.has(`${sponsor.id}:${conversionId}`)) {
+        return { idempotentReplay: true, conversionId };
+      }
+      const userCompletions = this.store.missionCompletions.filter(
+        (c) => c.missionId === mission.id && c.userId === user.id,
+      ).length;
+      if (userCompletions >= Math.max(1, mission.maxCompletionsPerUser || 1)) {
+        throw new ConflictException('MISSION_ALREADY_COMPLETED');
+      }
+      if (mission.globalMaxCompletions && mission.currentCompletions >= mission.globalMaxCompletions) {
+        throw new ConflictException('MISSION_BUDGET_EXHAUSTED');
+      }
+      return this.payoutMissionConversion({
+        missionId: mission.id,
+        userId: user.id,
+        conversionId: `${sponsor.id}:${conversionId}`,
+        verifiedBy: `sponsor:${sponsor.id}`,
+      });
     });
   }
 
@@ -193,6 +226,7 @@ export class EngagementService {
 
       const mission = this.store.missions.get(params.missionId);
       if (!mission) throw new NotFoundException('MISSION_NOT_FOUND');
+      if (!this.store.users.has(params.userId)) throw new NotFoundException('USER_NOT_FOUND');
 
       this.store.missionConversionIds.add(params.conversionId);
       mission.currentCompletions += 1;

@@ -291,12 +291,34 @@ export class GiftsService {
         throw err;
       }
 
-      const invoice = await this.telegramAdapter.createStarsInvoiceLink({
-        title: `GLITCH PET: ${gift.name}`,
-        description: `Redeem ${gift.name} (${paymentAmount.toLocaleString()} Gift Coins reserved). Commission: ${starsCommission} Telegram Stars.`,
-        payload: invoicePayload,
-        starsAmount: starsCommission,
-      });
+      let invoice: { invoiceUrl: string; isSandbox: boolean };
+      try {
+        invoice = await this.telegramAdapter.createStarsInvoiceLink({
+          title: `GLITCH PET: ${gift.name}`,
+          description: `Redeem ${gift.name} (${paymentAmount.toLocaleString()} Gift Coins reserved). Commission: ${starsCommission} Telegram Stars.`,
+          payload: invoicePayload,
+          starsAmount: starsCommission,
+        });
+      } catch (err) {
+        // No order exists yet, so nothing else would ever release this reservation.
+        await this.ledger.releaseReserved({
+          idempotencyKey: `gift_invoice_fail_release:${redemptionId}`,
+          userId,
+          currency: currencyCode,
+          type: 'GIFT_RELEASE',
+          amount: paymentAmount,
+          source: `escrow:gift:${redemptionId}`,
+          destination: `wallet:${userId}:${currencyCode}`,
+          referenceId: redemptionId,
+        });
+        await this.store.withLock(`gift:stock:${giftId}`, () => {
+          if (gift.remainingStock !== null) {
+            gift.remainingStock += 1;
+            gift.reservedStock = Math.max(0, gift.reservedStock - 1);
+          }
+        });
+        throw err;
+      }
 
       const order: GiftRedemptionRecord = {
         id: redemptionId,
@@ -340,6 +362,33 @@ export class GiftsService {
    * Handles verified Telegram `successful_payment` webhook (or explicit Sandbox confirmation).
    * Strictly idempotent on `telegramPaymentChargeId` so duplicate callbacks NEVER double-deliver or double-deduct!
    */
+  /**
+   * Telegram asks before charging. Only accept a payment for an order that is still waiting,
+   * in Stars, for the exact amount, by the player who owns it.
+   */
+  public checkPreCheckout(q: {
+    invoicePayload?: string;
+    totalAmount?: number;
+    currency?: string;
+    fromTelegramId?: string | number;
+  }): { ok: true } | { ok: false; error: string } {
+    const order = Array.from(this.store.redemptions.values()).find(
+      (r) => r.invoicePayload === q.invoicePayload,
+    );
+    if (!order) return { ok: false, error: 'Order not found. Please start the redemption again.' };
+    if (order.status !== RedemptionStatus.WAITING_FOR_STARS) {
+      return { ok: false, error: 'This order is no longer waiting for payment.' };
+    }
+    if (q.currency !== 'XTR' || Number(q.totalAmount) !== order.starsCommission) {
+      return { ok: false, error: 'Payment amount does not match the order.' };
+    }
+    const owner = this.store.users.get(order.userId);
+    if (!owner || String(owner.telegramId) !== String(q.fromTelegramId ?? '')) {
+      return { ok: false, error: 'This invoice belongs to another player.' };
+    }
+    return { ok: true };
+  }
+
   public async handleSuccessfulStarPayment(params: {
     invoicePayload: string;
     telegramPaymentChargeId: string;
@@ -372,11 +421,23 @@ export class GiftsService {
       if (this.store.starPaymentByChargeId.has(params.telegramPaymentChargeId)) {
         return { redemption: order, idempotentReplay: true };
       }
-      if (order.status !== RedemptionStatus.WAITING_FOR_STARS) {
-        return { redemption: order, idempotentReplay: true };
-      }
-      if (params.totalAmountStars < order.starsCommission) {
-        throw new BadRequestException('UNDERPAID_STARS_COMMISSION');
+      if (order.status !== RedemptionStatus.WAITING_FOR_STARS || params.totalAmountStars < order.starsCommission) {
+        // Paid for an order that was cancelled/finished meanwhile (or underpaid): give the Stars back
+        // instead of keeping them for nothing. The charge id is recorded so a retry does not refund twice.
+        this.store.starPaymentByChargeId.set(params.telegramPaymentChargeId, order.id);
+        const owner = this.store.users.get(order.userId);
+        const refund = owner
+          ? await this.telegramAdapter.refundStarPayment(owner.telegramId, params.telegramPaymentChargeId)
+          : { ok: false, error: 'OWNER_NOT_FOUND' };
+        this.store.createAuditLog({
+          actorType: 'system',
+          action: refund.ok ? 'STARS_PAYMENT_AUTO_REFUNDED' : 'STARS_PAYMENT_REFUND_FAILED',
+          targetType: 'gift_redemption',
+          targetId: order.id,
+          reason: `Payment for order in status ${order.status} (${params.totalAmountStars} XTR)`,
+          after: { chargeId: params.telegramPaymentChargeId, refundError: refund.error },
+        });
+        return { redemption: order, idempotentReplay: false, refunded: refund.ok };
       }
 
       // Mark Stars payment confirmed

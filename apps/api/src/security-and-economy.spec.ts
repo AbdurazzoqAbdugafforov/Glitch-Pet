@@ -15,7 +15,7 @@ import {
   signTelegramInitData,
   validateTelegramInitData,
 } from './common/crypto';
-import { StoreService } from './common/store.service';
+import { DEMO_SPONSOR_SECRET, StoreService, disableWeakSponsorSecrets } from './common/store.service';
 import { LedgerService } from './common/ledger.service';
 import { AuthService } from './modules/auth/auth.service';
 import { GameService } from './modules/game/game.service';
@@ -855,6 +855,116 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
       process.env.MONETAG_POSTBACK_SECRET = prev.secret;
       if (prev.zone === undefined) delete process.env.MONETAG_ZONE_ID;
       if (prev.secret === undefined) delete process.env.MONETAG_POSTBACK_SECRET;
+    }
+  });
+
+  it('S1. Sponsor webhook pays only that sponsor\'s own active webhook mission, for a real player, within caps', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '7101', username: 'sec_sponsor' });
+    const sponsor = store.sponsors.get('spon_ton_arcade')!;
+    const sign = (o: Record<string, string>) => {
+      const raw = JSON.stringify(o);
+      return { raw, sig: crypto.createHmac('sha256', sponsor.webhookSecret).update(raw).digest('hex') };
+    };
+    const call = (o: Record<string, string>) => {
+      const { raw, sig } = sign(o);
+      return engagement.handleSignedSponsorWebhook({ sponsorId: sponsor.id, missionId: o.missionId, userId: o.userId, conversionId: o.conversionId, signatureHex: sig, rawPayload: raw });
+    };
+    // A non-webhook mission cannot be paid by a sponsor signature
+    const other = Array.from(store.missions.values()).find((m) => m.verificationMethod !== 'SIGNED_WEBHOOK_CONVERSION')!;
+    await expect(call({ missionId: other.id, userId: user.id, conversionId: 'c_other' })).rejects.toThrow(/MISSION_NOT_FOUND/);
+    // Unknown player is refused
+    await expect(call({ missionId: 'mis_sponsor_offerwall', userId: 'usr_ghost', conversionId: 'c_ghost' })).rejects.toThrow(/USER_NOT_FOUND/);
+    // New conversion ids cannot pay the same player twice (maxCompletionsPerUser = 1)
+    const first = await call({ missionId: 'mis_sponsor_offerwall', userId: user.id, conversionId: 'c_a' });
+    expect(first.idempotentReplay).toBe(false);
+    await expect(call({ missionId: 'mis_sponsor_offerwall', userId: user.id, conversionId: 'c_b' })).rejects.toThrow(/MISSION_ALREADY_COMPLETED/);
+  });
+
+  it('S2. Production never trusts the public demo sponsor secret', async () => {
+    const prev = { env: process.env.NODE_ENV, sb: process.env.SANDBOX_MODE };
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.SANDBOX_MODE = 'false';
+      const fresh = new StoreService();
+      const sp = fresh.sponsors.get('spon_ton_arcade')!;
+      expect(sp.isActive).toBe(false);
+      expect(sp.webhookSecret).not.toBe(DEMO_SPONSOR_SECRET);
+      // Loaded-from-database case
+      sp.webhookSecret = DEMO_SPONSOR_SECRET;
+      sp.isActive = true;
+      expect(disableWeakSponsorSecrets(fresh.sponsors)).toBe(1);
+      expect(sp.isActive).toBe(false);
+      expect(sp.webhookSecret).not.toBe(DEMO_SPONSOR_SECRET);
+    } finally {
+      process.env.NODE_ENV = prev.env;
+      process.env.SANDBOX_MODE = prev.sb;
+    }
+  });
+
+  it('S3. Pre-checkout accepts only the waiting order\'s owner and exact amount; late payments are refunded', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '7103', username: 'sec_pay' });
+    unlockCyberBearRequirements(user.id);
+    await ledger.credit({ idempotencyKey: 'seed_sec_pay', userId: user.id, currency: CurrencyCode.GIFT_CREDITS, type: 'ADMIN_ADJUSTMENT', amount: 200, source: 'test', destination: `wallet:${user.id}:GIFT_CREDITS` });
+    const { redemption } = await gifts.initiateRedemption(user.id, { giftId: 'gift_cyber_bear', idempotencyKey: 'sec_pay_1', acceptStarsCommission: true });
+    const base = { invoicePayload: redemption.invoicePayload, currency: 'XTR', totalAmount: redemption.starsCommission, fromTelegramId: '7103' };
+    expect(gifts.checkPreCheckout(base).ok).toBe(true);
+    expect(gifts.checkPreCheckout({ ...base, fromTelegramId: '9999' }).ok).toBe(false);
+    expect(gifts.checkPreCheckout({ ...base, totalAmount: 1 }).ok).toBe(false);
+    expect(gifts.checkPreCheckout({ ...base, invoicePayload: 'nope' }).ok).toBe(false);
+
+    await gifts.cancelWaitingRedemption(user.id, redemption.id);
+    expect(gifts.checkPreCheckout(base).ok).toBe(false);
+    // Paid anyway after cancel: refunded, no gift, no double coin movement
+    const late = await gifts.handleSuccessfulStarPayment({ invoicePayload: redemption.invoicePayload, telegramPaymentChargeId: 'late_charge_1', totalAmountStars: redemption.starsCommission, currency: 'XTR' });
+    expect((late as any).refunded).toBe(true);
+    expect(store.redemptions.get(redemption.id)!.status).toBe('CANCELLED');
+    expect(store.getWallet(user.id, CurrencyCode.GIFT_CREDITS).available).toBe(200);
+  });
+
+  it('S4. A failed invoice creation releases the reserved Gift Coins and stock', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '7104', username: 'sec_inv' });
+    unlockCyberBearRequirements(user.id);
+    await ledger.credit({ idempotencyKey: 'seed_sec_inv', userId: user.id, currency: CurrencyCode.GIFT_CREDITS, type: 'ADMIN_ADJUSTMENT', amount: 200, source: 'test', destination: `wallet:${user.id}:GIFT_CREDITS` });
+    const gift = store.gifts.get('gift_cyber_bear')!;
+    const stockBefore = gift.remainingStock;
+    const orig = adapter.createStarsInvoiceLink.bind(adapter);
+    (adapter as any).createStarsInvoiceLink = async () => { throw new Error('TELEGRAM_DOWN'); };
+    try {
+      await expect(gifts.initiateRedemption(user.id, { giftId: 'gift_cyber_bear', idempotencyKey: 'sec_inv_1', acceptStarsCommission: true })).rejects.toThrow(/TELEGRAM_DOWN/);
+    } finally {
+      (adapter as any).createStarsInvoiceLink = orig;
+    }
+    const w = store.getWallet(user.id, CurrencyCode.GIFT_CREDITS);
+    expect(w.available).toBe(200);
+    expect(w.reserved).toBe(0);
+    expect(gift.remainingStock).toBe(stockBefore);
+  });
+
+  it('S5. Taps are capped at human speed even during turbo', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '7105', username: 'sec_tap' });
+    const pet = game.getUserPets(user.id)[0];
+    store.ensureUserBoosts(store.users.get(user.id)!, Date.now()).turboUntilMs = Date.now() + 60_000;
+    let accepted = 0;
+    for (let i = 0; i < 10; i++) {
+      try {
+        accepted += (await game.tapPet(user.id, pet.id, 50)).tapsAccepted;
+      } catch (e) {
+        expect(String(e)).toMatch(/TAP_RATE_LIMITED/);
+      }
+    }
+    expect(accepted).toBeLessThanOrEqual(105);
+    expect(accepted).toBeGreaterThanOrEqual(100);
+  });
+
+  it('S6. Sandbox login is refused unless SANDBOX_MODE is true, whatever NODE_ENV says', async () => {
+    const prev = { env: process.env.NODE_ENV, sb: process.env.SANDBOX_MODE };
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.SANDBOX_MODE = 'false';
+      await expect(auth.authenticateSandbox({ telegramId: '7106' })).rejects.toThrow(/SANDBOX_AUTH_DISABLED/);
+    } finally {
+      process.env.NODE_ENV = prev.env;
+      process.env.SANDBOX_MODE = prev.sb;
     }
   });
 

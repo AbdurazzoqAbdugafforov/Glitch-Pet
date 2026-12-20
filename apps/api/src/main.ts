@@ -51,6 +51,36 @@ async function bootstrap() {
   });
   if (mountStaticSites(app)) console.log(`[GLITCH PET] Serving Mini App at / and admin at /admin/ from ${process.env.STATIC_ROOT}`);
 
+  // Render terminates TLS in front of the app: trust its one proxy hop so req.ip is the client.
+  if (process.env.RENDER === 'true' || process.env.TRUST_PROXY === 'true') {
+    app.getHttpAdapter().getInstance().set('trust proxy', 1);
+  }
+
+  // Per-IP throttle on login endpoints (password hashing is expensive; slows brute force).
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  const LIMITS: Array<[string, number]> = [
+    ['/v1/auth/admin/login', 10],
+    ['/v1/auth/', 60],
+  ];
+  app.use((req: any, res: any, next: () => void) => {
+    const p: string = req.path || '';
+    const rule = req.method === 'POST' ? LIMITS.find(([prefix]) => p.startsWith(prefix)) : undefined;
+    if (!rule) return next();
+    const now = Date.now();
+    const key = `${rule[0]}|${req.ip}`;
+    const cur = hits.get(key);
+    if (!cur || cur.resetAt <= now) {
+      hits.set(key, { count: 1, resetAt: now + 60_000 });
+      if (hits.size > 10_000) for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+      return next();
+    }
+    if (++cur.count > rule[1]) {
+      res.setHeader('Retry-After', String(Math.ceil((cur.resetAt - now) / 1000)));
+      return res.status(429).json({ statusCode: 429, message: 'TOO_MANY_REQUESTS' });
+    }
+    return next();
+  });
+
   // Restricted CORS origins
   const allowedOrigins = (
     process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:5174'

@@ -322,7 +322,23 @@ export class GameService {
         throw new ConflictException('PET_TOO_TIRED');
       }
 
-      const tapsAccepted = turboActive ? clampedRequest : Math.min(clampedRequest, availableEnergy);
+      // Human-speed cap: a token bucket of TAP_RATE taps/second (burst TAP_BURST) per player,
+      // so scripts cannot farm SPARK by spamming requests (turbo skips the energy limit).
+      const TAP_RATE = 20;
+      const TAP_BURST = 100;
+      const lastRefill = user.tapRefillAtMs ?? nowMs;
+      const budget = Math.min(
+        TAP_BURST,
+        (user.tapBudget ?? TAP_BURST) + (Math.max(0, nowMs - lastRefill) / 1000) * TAP_RATE,
+      );
+      if (budget < 1) throw new ConflictException('TAP_RATE_LIMITED');
+
+      const tapsAccepted = Math.min(
+        Math.floor(budget),
+        turboActive ? clampedRequest : Math.min(clampedRequest, availableEnergy),
+      );
+      user.tapBudget = budget - tapsAccepted;
+      user.tapRefillAtMs = nowMs;
       const league = getLeagueForLevel(pet.level);
       const baseTapPower = league.tapPower + Math.max(0, boosts.multitapLevel - 1);
       const effectiveTapPower = turboActive ? baseTapPower * BOOST_CONFIG.turboMultiplier : baseTapPower;

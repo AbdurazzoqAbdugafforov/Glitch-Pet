@@ -78,8 +78,9 @@ export class AuthService {
     displayName?: string;
     referralCode?: string;
   }) {
-    if (process.env.SANDBOX_MODE !== 'true' && process.env.NODE_ENV === 'production') {
-      throw new ForbiddenException('SANDBOX_AUTH_DISABLED_IN_PRODUCTION');
+    // Sandbox login lets anyone act as any Telegram id: only when sandbox mode is explicitly on.
+    if (process.env.SANDBOX_MODE !== 'true') {
+      throw new ForbiddenException('SANDBOX_AUTH_DISABLED');
     }
     const tgId = input.telegramId || '777000111';
     const user = await this.upsertTelegramUser({
@@ -267,6 +268,9 @@ export class AuthService {
   }
 
   public async loginAdmin(email: string, password: string, mfaCode?: string, ip?: string) {
+    if (typeof email !== 'string' || typeof password !== 'string' || password.length > 256 || email.length > 254) {
+      throw new UnauthorizedException('INVALID_ADMIN_CREDENTIALS');
+    }
     const admin = Array.from(this.store.adminUsers.values()).find(
       (a) => a.email.toLowerCase() === email.trim().toLowerCase(),
     );
@@ -297,7 +301,12 @@ export class AuthService {
     }
 
     if (admin.mfaEnabled && admin.mfaSecret) {
-      if (!mfaCode || !verifyTotpCode(admin.mfaSecret, mfaCode)) {
+      if (!mfaCode || !verifyTotpCode(admin.mfaSecret, String(mfaCode))) {
+        // Wrong codes count toward the lockout too, so the 6-digit code cannot be brute-forced.
+        if (mfaCode) {
+          admin.failedLoginCount += 1;
+          if (admin.failedLoginCount >= 5) admin.lockedUntilMs = Date.now() + 15 * 60_000;
+        }
         throw new BadRequestException('MFA_CODE_REQUIRED_OR_INVALID');
       }
     }

@@ -7,7 +7,7 @@ import {
 import crypto from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
 import { DEFAULT_ECONOMY_CONFIG } from '@glitch-pet/shared';
-import { StoreService } from './store.service';
+import { StoreService, disableWeakSponsorSecrets } from './store.service';
 
 /**
  * PostgreSQL persistence for the in-memory StoreService.
@@ -265,6 +265,11 @@ export class PersistenceService implements OnModuleInit, OnApplicationShutdown {
       this.logger.log(
         `Migrated persisted economy config: adRewardGiftCoins -> ${DEFAULT_ECONOMY_CONFIG.adRewardGiftCoins}.`,
       );
+    }
+
+    const disabledSponsors = disableWeakSponsorSecrets(this.store.sponsors);
+    if (disabledSponsors > 0) {
+      this.logger.warn(`Disabled ${disabledSponsors} sponsor(s) using a public or weak webhook secret.`);
     }
 
     this.logger.log(`Loaded ${rows.length} records from Postgres.`);
