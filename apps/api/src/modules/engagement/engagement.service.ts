@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
@@ -28,6 +29,8 @@ import { TelegramGiftAdapter } from '../gifts/telegram-gift.adapter';
 
 @Injectable()
 export class EngagementService {
+  private readonly logger = new Logger('Ads');
+
   constructor(
     private readonly store: StoreService,
     private readonly ledger: LedgerService,
@@ -374,6 +377,7 @@ export class EngagementService {
         createdAt: new Date().toISOString(),
       };
       this.store.adEvents.set(evt.id, evt);
+      this.logger.log(`Monetag ad started ymid=${ymid.slice(0, 10)}… user=${userId}`);
       return { provider: 'monetag' as const, zoneId, ymid };
     });
   }
@@ -401,6 +405,18 @@ export class EngagementService {
    * so Monetag does not keep retrying.
    */
   public async handleMonetagPostback(query: Record<string, string | undefined>) {
+    const info = `ymid=${String(query.ymid ?? '').slice(0, 10)}… event=${query.event_type ?? '-'} reward=${query.reward_event_type ?? '-'} price=${query.estimated_price ?? '-'} tg=${query.telegram_id ? 'yes' : 'no'}`;
+    try {
+      const res = await this.processMonetagPostback(query);
+      this.logger.log(`Monetag postback ${info} -> ${res.result}`);
+      return res;
+    } catch (err) {
+      this.logger.warn(`Monetag postback ${info} -> ${(err as Error).message}`);
+      throw err;
+    }
+  }
+
+  private async processMonetagPostback(query: Record<string, string | undefined>) {
     const expected = process.env.MONETAG_POSTBACK_SECRET || '';
     // A '+' pasted unencoded into the postback URL arrives as a space; undo that.
     const given = String(query.secret ?? '').replace(/ /g, '+');
