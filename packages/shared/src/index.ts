@@ -243,7 +243,7 @@ export interface EconomyConfig {
 }
 
 export const DEFAULT_ECONOMY_CONFIG: EconomyConfig = {
-  version: 2,
+  version: 3,
   hungerDecayPerHour: 6,
   joyDecayPerHour: 5,
   energyRegenPerHour: 6,

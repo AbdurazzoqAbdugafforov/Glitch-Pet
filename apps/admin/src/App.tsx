@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -56,6 +56,9 @@ export default function App() {
   // Forms state
   const [starsCommissionInput, setStarsCommissionInput] = useState('25');
   const [rewardMultInput, setRewardMultInput] = useState('1');
+  const [adGiftCoinsInput, setAdGiftCoinsInput] = useState('5');
+  const [adSparkInput, setAdSparkInput] = useState('350');
+  const [dailyAdLimitInput, setDailyAdLimitInput] = useState('5');
   const [ecoReason, setEcoReason] = useState('Seasonal economy tuning');
   const [adjUserId, setAdjUserId] = useState('');
   const [adjAmount, setAdjAmount] = useState('5000');
@@ -100,6 +103,16 @@ export default function App() {
     queryFn: () => adminApi('/v1/admin/economy'),
     enabled: authed && section === 'economy',
   });
+
+  useEffect(() => {
+    const cur = economyQuery.data?.current;
+    if (!cur) return;
+    setStarsCommissionInput(String(cur.defaultStarsCommission ?? 25));
+    setRewardMultInput(String(cur.expeditionRewardMultiplier ?? 1));
+    setAdGiftCoinsInput(String(cur.adRewardGiftCoins ?? 5));
+    setAdSparkInput(String(cur.adRewardSpark ?? 350));
+    setDailyAdLimitInput(String(cur.dailyAdWatchLimit ?? 5));
+  }, [economyQuery.data?.current?.version]);
 
   const ledgerQuery = useQuery({
     queryKey: ['adm-ledger'],
@@ -470,6 +483,42 @@ export default function App() {
                   className="w-full rounded-lg border border-[#232838] bg-[#0B0D14] px-3 py-2 text-sm"
                 />
               </div>
+              <div>
+                <label className="block font-mono text-xs text-slate-400 mb-1">
+                  Ad Reward Gift Coins
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={adGiftCoinsInput}
+                  onChange={(e) => setAdGiftCoinsInput(e.target.value)}
+                  className="w-full rounded-lg border border-[#232838] bg-[#0B0D14] px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-mono text-xs text-slate-400 mb-1">
+                  Ad Reward SPARK
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={adSparkInput}
+                  onChange={(e) => setAdSparkInput(e.target.value)}
+                  className="w-full rounded-lg border border-[#232838] bg-[#0B0D14] px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block font-mono text-xs text-slate-400 mb-1">
+                  Daily Ad Watch Limit
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={dailyAdLimitInput}
+                  onChange={(e) => setDailyAdLimitInput(e.target.value)}
+                  className="w-full rounded-lg border border-[#232838] bg-[#0B0D14] px-3 py-2 font-mono text-sm"
+                />
+              </div>
               <div className="md:col-span-3">
                 <button
                   type="button"
@@ -481,6 +530,9 @@ export default function App() {
                           patch: {
                             defaultStarsCommission: Number(starsCommissionInput),
                             expeditionRewardMultiplier: Number(rewardMultInput),
+                            adRewardGiftCoins: Number(adGiftCoinsInput),
+                            adRewardSpark: Number(adSparkInput),
+                            dailyAdWatchLimit: Number(dailyAdLimitInput),
                           },
                           reason: ecoReason,
                         }),

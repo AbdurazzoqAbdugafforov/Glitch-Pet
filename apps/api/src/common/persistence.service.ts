@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import crypto from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
+import { DEFAULT_ECONOMY_CONFIG } from '@glitch-pet/shared';
 import { StoreService } from './store.service';
 
 /**
@@ -243,6 +244,29 @@ export class PersistenceService implements OnModuleInit, OnApplicationShutdown {
         savedMap.set(r.key, spec.kind === 'log-desc' ? '' : JSON.stringify(r.data));
       }
     }
+
+    // One-time migration: older databases persisted economy v2 with adRewardGiftCoins = 0.
+    // Upgrade to the new default (5 Gift Coins per rewarded video) without clobbering future admin edits.
+    const currentEco = this.store.economy;
+    const alreadyMigrated = this.store.economyVersions.some((v) => v.updatedBy === 'system:ad_reward_5');
+    if (
+      currentEco &&
+      !alreadyMigrated &&
+      (currentEco.adRewardGiftCoins ?? 0) < DEFAULT_ECONOMY_CONFIG.adRewardGiftCoins
+    ) {
+      this.store.economyVersions.push({
+        ...DEFAULT_ECONOMY_CONFIG,
+        ...currentEco,
+        adRewardGiftCoins: DEFAULT_ECONOMY_CONFIG.adRewardGiftCoins,
+        version: Math.max(currentEco.version + 1, DEFAULT_ECONOMY_CONFIG.version),
+        updatedAt: new Date().toISOString(),
+        updatedBy: 'system:ad_reward_5',
+      });
+      this.logger.log(
+        `Migrated persisted economy config: adRewardGiftCoins -> ${DEFAULT_ECONOMY_CONFIG.adRewardGiftCoins}.`,
+      );
+    }
+
     this.logger.log(`Loaded ${rows.length} records from Postgres.`);
   }
 
