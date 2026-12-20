@@ -5,7 +5,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  BOOST_CONFIG,
+  BoostKey,
   CurrencyCode,
+  DailyBoosterKey,
   EXPEDITION_LOCATIONS,
   ExpeditionLocation,
   FraudSeverity,
@@ -15,7 +18,12 @@ import {
   calculateMood,
   calculatePetPower,
   expeditionSuccessChance,
+  getAutoTapPendingSpark,
+  getAutoTapRatePerHour,
+  getBoostUpgradeCost,
+  getEnergyRegenBonusForLevel,
   getLeagueForLevel,
+  getMaxEnergyForLevel,
   moodLabel,
   moodRewardMultiplier,
   projectPetNeeds,
@@ -48,9 +56,23 @@ export class GameService {
   // PET NEEDS
   // ==========================================================================
 
+  private getPetEnergyParams(userId: string, nowMs = Date.now()) {
+    const user = this.store.users.get(userId);
+    if (!user) {
+      return { maxEnergy: 100, energyRegenBonusPerHour: 0, boosts: null };
+    }
+    const boosts = this.store.ensureUserBoosts(user, nowMs);
+    return {
+      maxEnergy: getMaxEnergyForLevel(boosts.energyLimitLevel),
+      energyRegenBonusPerHour: getEnergyRegenBonusForLevel(boosts.rechargeSpeedLevel),
+      boosts,
+    };
+  }
+
   /** Projects needs to `nowMs` and persists the snapshot. Call before any change. */
   public syncPet(pet: PetRecord, nowMs = Date.now()): PetRecord {
-    const needs = projectPetNeeds(pet, this.store.economy, nowMs);
+    const ep = this.getPetEnergyParams(pet.userId, nowMs);
+    const needs = projectPetNeeds(pet, this.store.economy, nowMs, ep);
     pet.hunger = needs.hunger;
     pet.joy = needs.joy;
     pet.energy = needs.energy;
@@ -59,7 +81,8 @@ export class GameService {
   }
 
   public getMood(pet: PetRecord, nowMs = Date.now()): number {
-    return calculateMood(projectPetNeeds(pet, this.store.economy, nowMs));
+    const ep = this.getPetEnergyParams(pet.userId, nowMs);
+    return calculateMood(projectPetNeeds(pet, this.store.economy, nowMs, ep), ep.maxEnergy);
   }
 
   public isAway(pet: PetRecord, nowMs = Date.now()): boolean {
@@ -76,23 +99,29 @@ export class GameService {
   /** Client-facing pet view with live needs, mood and cooldowns. */
   public petView(pet: PetRecord, nowMs = Date.now()) {
     const eco = this.store.economy;
-    const needs = projectPetNeeds(pet, eco, nowMs);
-    const mood = calculateMood(needs);
+    const ep = this.getPetEnergyParams(pet.userId, nowMs);
+    const needs = projectPetNeeds(pet, eco, nowMs, ep);
+    const mood = calculateMood(needs, ep.maxEnergy);
     const expedition = this.getActiveExpedition(pet.id);
     let status: 'HOME' | 'SLEEPING' | 'AWAY' | 'RETURNED' = pet.sleeping ? 'SLEEPING' : 'HOME';
     if (expedition) status = expedition.endsAtMs > nowMs ? 'AWAY' : 'RETURNED';
     const league = getLeagueForLevel(pet.level);
+    const multitapBonus = Math.max(0, (ep.boosts?.multitapLevel ?? 1) - 1);
+    const baseTapPower = league.tapPower + multitapBonus;
     return {
       ...pet,
       hunger: Math.round(needs.hunger),
       joy: Math.round(needs.joy),
       energy: Math.round(needs.energy),
+      maxEnergy: ep.maxEnergy,
+      energyRegenPerHour: eco.energyRegenPerHour + ep.energyRegenBonusPerHour,
+      sleepEnergyRegenPerHour: eco.sleepEnergyRegenPerHour + ep.energyRegenBonusPerHour * 1.5,
       needsUpdatedMs: nowMs,
       mood,
       moodLabel: moodLabel(mood),
       moodMultiplier: moodRewardMultiplier(mood),
       league,
-      tapPower: league.tapPower,
+      tapPower: baseTapPower,
       status,
       expedition: expedition ? this.expeditionView(expedition, nowMs) : null,
       xpRequired: xpRequiredForLevel(pet.level),
@@ -169,6 +198,14 @@ export class GameService {
       (n) => n.userId === userId && !n.isRead,
     ).length;
 
+    const todayPrefix = new Date(nowMs).toISOString().slice(0, 10);
+    const dailyAdsUsed = Array.from(this.store.adEvents.values()).filter(
+      (e) =>
+        e.userId === userId &&
+        e.verificationStatus === 'VERIFIED' &&
+        e.createdAt.startsWith(todayPrefix),
+    ).length;
+
     return {
       user,
       wallets: {
@@ -180,6 +217,7 @@ export class GameService {
       },
       activePet,
       pets,
+      boosts: this.getBoostsPayload(userId, nowMs),
       speciesCatalog: Array.from(this.store.species.values()),
       collectionStats: {
         totalOwned: pets.length,
@@ -208,6 +246,10 @@ export class GameService {
         evolutionBaseCostDna: eco.evolutionBaseCostDna,
         defaultStarsCommission: eco.defaultStarsCommission,
         dailyGiftCoinExpeditionCap: eco.dailyGiftCoinExpeditionCap,
+        dailyAdWatchLimit: eco.dailyAdWatchLimit,
+        dailyAdsUsed,
+        adRewardSpark: eco.adRewardSpark,
+        adRewardGiftCoins: eco.adRewardGiftCoins,
         battleEnergyCost: BATTLE_ENERGY_COST,
       },
       expeditionLocations: EXPEDITION_LOCATIONS,
@@ -267,24 +309,32 @@ export class GameService {
     const clampedRequest = Math.min(50, count);
 
     return this.store.withLock(`game:pet:${userId}`, async () => {
-      this.requireUser(userId);
+      const user = this.requireUser(userId);
       const pet = this.requirePet(userId, petId);
       const nowMs = Date.now();
       this.requireHome(pet, nowMs);
       this.syncPet(pet, nowMs);
 
+      const boosts = this.store.ensureUserBoosts(user, nowMs);
+      const turboActive = boosts.turboUntilMs > nowMs;
       const availableEnergy = Math.floor(pet.energy);
-      if (availableEnergy < 1) {
+      if (!turboActive && availableEnergy < 1) {
         throw new ConflictException('PET_TOO_TIRED');
       }
 
-      const tapsAccepted = Math.min(clampedRequest, availableEnergy);
+      const tapsAccepted = turboActive ? clampedRequest : Math.min(clampedRequest, availableEnergy);
       const league = getLeagueForLevel(pet.level);
-      const sparkEarned = tapsAccepted * league.tapPower;
+      const baseTapPower = league.tapPower + Math.max(0, boosts.multitapLevel - 1);
+      const effectiveTapPower = turboActive ? baseTapPower * BOOST_CONFIG.turboMultiplier : baseTapPower;
+      const sparkEarned = tapsAccepted * effectiveTapPower;
 
       pet.sleeping = false;
-      pet.energy = Math.max(0, pet.energy - tapsAccepted);
+      if (!turboActive) {
+        pet.energy = Math.max(0, pet.energy - tapsAccepted);
+      }
       const leveledUp = this.applyXp(pet, tapsAccepted);
+      user.totalTaps = (user.totalTaps ?? 0) + tapsAccepted;
+      this.store.bumpActivity(user, 'taps', tapsAccepted, nowMs);
 
       const tapId = this.store.newId('tap');
       await this.ledger.credit({
@@ -293,10 +343,10 @@ export class GameService {
         currency: CurrencyCode.SPARK,
         type: 'TAP_REWARD',
         amount: sparkEarned,
-        source: `tap:${league.id}`,
+        source: turboActive ? `tap:turbo:${league.id}` : `tap:${league.id}`,
         destination: `wallet:${userId}:SPARK`,
         referenceId: pet.id,
-        metadata: { tapsAccepted, tapPower: league.tapPower },
+        metadata: { tapsAccepted, tapPower: effectiveTapPower, turboActive },
       });
 
       return {
@@ -305,7 +355,239 @@ export class GameService {
         sparkEarned,
         xpEarned: tapsAccepted,
         leveledUp,
+        turboActive,
         league: getLeagueForLevel(pet.level),
+        wallets: this.ledger.getUserWallets(userId),
+      };
+    });
+  }
+
+  // ==========================================================================
+  // BOOSTS & TAP UPGRADES (Multitap, Energy Limit, Recharge Speed, Auto-Tap)
+  // ==========================================================================
+
+  public getBoostsPayload(userId: string, nowMs = Date.now()) {
+    const user = this.requireUser(userId);
+    const boosts = this.store.ensureUserBoosts(user, nowMs);
+    const eco = this.store.economy;
+    const maxEnergy = getMaxEnergyForLevel(boosts.energyLimitLevel);
+    const regenPerHour = eco.energyRegenPerHour + getEnergyRegenBonusForLevel(boosts.rechargeSpeedLevel);
+    const autoTapRatePerHour = getAutoTapRatePerHour(boosts.autoTapLevel);
+    const autoTapPendingSpark = getAutoTapPendingSpark(
+      boosts.autoTapLevel,
+      boosts.lastAutoTapClaimMs,
+      nowMs,
+    );
+
+    return {
+      multitap: {
+        level: boosts.multitapLevel,
+        maxLevel: BOOST_CONFIG.multitap.maxLevel,
+        bonusPerTap: Math.max(0, boosts.multitapLevel - 1),
+        nextCost: getBoostUpgradeCost('multitap', boosts.multitapLevel),
+      },
+      energyLimit: {
+        level: boosts.energyLimitLevel,
+        maxLevel: BOOST_CONFIG.energyLimit.maxLevel,
+        maxEnergy,
+        perLevel: BOOST_CONFIG.energyLimit.perLevel,
+        nextCost: getBoostUpgradeCost('energyLimit', boosts.energyLimitLevel),
+      },
+      rechargeSpeed: {
+        level: boosts.rechargeSpeedLevel,
+        maxLevel: BOOST_CONFIG.rechargeSpeed.maxLevel,
+        regenPerHour,
+        bonusPerLevelPerHour: BOOST_CONFIG.rechargeSpeed.bonusPerLevelPerHour,
+        nextCost: getBoostUpgradeCost('rechargeSpeed', boosts.rechargeSpeedLevel),
+      },
+      autoTap: {
+        level: boosts.autoTapLevel,
+        maxLevel: BOOST_CONFIG.autoTap.maxLevel,
+        ratePerHour: autoTapRatePerHour,
+        sparkPerHourPerLevel: BOOST_CONFIG.autoTap.sparkPerHourPerLevel,
+        maxAccrualHours: BOOST_CONFIG.autoTap.maxAccrualHours,
+        pendingSpark: autoTapPendingSpark,
+        nextCost: getBoostUpgradeCost('autoTap', boosts.autoTapLevel),
+      },
+      daily: {
+        fullEnergyUsed: boosts.dailyFullEnergyUsed,
+        fullEnergyLimit: BOOST_CONFIG.dailyFullEnergyLimit,
+        fullEnergyRemaining: Math.max(0, BOOST_CONFIG.dailyFullEnergyLimit - boosts.dailyFullEnergyUsed),
+        turboUsed: boosts.dailyTurboUsed,
+        turboLimit: BOOST_CONFIG.dailyTurboLimit,
+        turboRemaining: Math.max(0, BOOST_CONFIG.dailyTurboLimit - boosts.dailyTurboUsed),
+        turboUntilMs: boosts.turboUntilMs,
+        turboActive: boosts.turboUntilMs > nowMs,
+        turboMultiplier: BOOST_CONFIG.turboMultiplier,
+        turboDurationSec: BOOST_CONFIG.turboDurationSec,
+      },
+    };
+  }
+
+  public async upgradeBoost(userId: string, boost: string) {
+    const valid: BoostKey[] = ['multitap', 'energyLimit', 'rechargeSpeed', 'autoTap'];
+    if (!valid.includes(boost as BoostKey)) {
+      throw new BadRequestException('INVALID_BOOST');
+    }
+    const key = boost as BoostKey;
+
+    return this.store.withLock(`game:pet:${userId}`, async () => {
+      const user = this.requireUser(userId);
+      const nowMs = Date.now();
+      const boosts = this.store.ensureUserBoosts(user, nowMs);
+      const pets = this.getUserPets(userId);
+      for (const p of pets) this.syncPet(p, nowMs);
+
+      const levelField: Record<BoostKey, keyof typeof boosts> = {
+        multitap: 'multitapLevel',
+        energyLimit: 'energyLimitLevel',
+        rechargeSpeed: 'rechargeSpeedLevel',
+        autoTap: 'autoTapLevel',
+      };
+      const currentLevel = Number(boosts[levelField[key]]);
+      const cost = getBoostUpgradeCost(key, currentLevel);
+      if (cost === null) {
+        throw new ConflictException('BOOST_MAX_LEVEL_REACHED');
+      }
+
+      await this.ledger.debit({
+        idempotencyKey: `boost:${userId}:${key}:${currentLevel + 1}:${nowMs}`,
+        userId,
+        currency: CurrencyCode.SPARK,
+        type: 'PET_UPGRADE',
+        amount: cost,
+        source: `wallet:${userId}:SPARK`,
+        destination: `system:sink:boost:${key}`,
+        referenceId: `${key}:${currentLevel + 1}`,
+        metadata: { boost: key, newLevel: currentLevel + 1 },
+      });
+
+      if (key === 'multitap') boosts.multitapLevel += 1;
+      else if (key === 'energyLimit') {
+        boosts.energyLimitLevel += 1;
+        const newMax = getMaxEnergyForLevel(boosts.energyLimitLevel);
+        for (const p of pets) {
+          p.energy = Math.min(newMax, p.energy + BOOST_CONFIG.energyLimit.perLevel);
+          p.needsUpdatedMs = nowMs;
+        }
+      } else if (key === 'rechargeSpeed') boosts.rechargeSpeedLevel += 1;
+      else if (key === 'autoTap') {
+        if (boosts.autoTapLevel > 0) {
+          const pending = getAutoTapPendingSpark(
+            boosts.autoTapLevel,
+            boosts.lastAutoTapClaimMs,
+            nowMs,
+          );
+          if (pending >= 1) {
+            await this.ledger.credit({
+              idempotencyKey: `autotap_preupgrade:${userId}:${nowMs}`,
+              userId,
+              currency: CurrencyCode.SPARK,
+              type: 'TAP_REWARD',
+              amount: pending,
+              source: 'boost:autotap',
+              destination: `wallet:${userId}:SPARK`,
+              referenceId: `lvl:${boosts.autoTapLevel}`,
+            });
+          }
+        }
+        boosts.lastAutoTapClaimMs = nowMs;
+        boosts.autoTapLevel += 1;
+      }
+
+      user.totalBoostUpgrades = (user.totalBoostUpgrades ?? 0) + 1;
+      this.store.bumpActivity(user, 'upgrades', 1, nowMs);
+
+      const activePet = pets.find((p) => p.isActive) ?? pets[0];
+      return {
+        boost: key,
+        newLevel: currentLevel + 1,
+        sparkSpent: cost,
+        boosts: this.getBoostsPayload(userId, nowMs),
+        pet: activePet ? this.petView(activePet, nowMs) : null,
+        wallets: this.ledger.getUserWallets(userId),
+      };
+    });
+  }
+
+  public async activateDailyBooster(userId: string, booster: string, petId?: string) {
+    const valid: DailyBoosterKey[] = ['fullEnergy', 'turbo'];
+    if (!valid.includes(booster as DailyBoosterKey)) {
+      throw new BadRequestException('INVALID_BOOSTER');
+    }
+    const key = booster as DailyBoosterKey;
+
+    return this.store.withLock(`game:pet:${userId}`, async () => {
+      const user = this.requireUser(userId);
+      const nowMs = Date.now();
+      const boosts = this.store.ensureUserBoosts(user, nowMs);
+      const pets = this.getUserPets(userId);
+      const pet =
+        (petId ? pets.find((p) => p.id === petId) : pets.find((p) => p.isActive)) ?? pets[0];
+      if (!pet) throw new NotFoundException('PET_NOT_FOUND');
+
+      this.syncPet(pet, nowMs);
+      const maxEnergy = getMaxEnergyForLevel(boosts.energyLimitLevel);
+
+      if (key === 'fullEnergy') {
+        if (boosts.dailyFullEnergyUsed >= BOOST_CONFIG.dailyFullEnergyLimit) {
+          throw new ConflictException('DAILY_BOOSTER_LIMIT_REACHED');
+        }
+        if (pet.energy >= maxEnergy) {
+          throw new ConflictException('ENERGY_ALREADY_FULL');
+        }
+        pet.energy = maxEnergy;
+        pet.sleeping = false;
+        pet.needsUpdatedMs = nowMs;
+        boosts.dailyFullEnergyUsed += 1;
+      } else {
+        if (boosts.dailyTurboUsed >= BOOST_CONFIG.dailyTurboLimit) {
+          throw new ConflictException('DAILY_BOOSTER_LIMIT_REACHED');
+        }
+        if (boosts.turboUntilMs > nowMs) {
+          throw new ConflictException('TURBO_ALREADY_ACTIVE');
+        }
+        boosts.turboUntilMs = nowMs + BOOST_CONFIG.turboDurationSec * 1000;
+        boosts.dailyTurboUsed += 1;
+      }
+
+      return {
+        booster: key,
+        boosts: this.getBoostsPayload(userId, nowMs),
+        pet: this.petView(pet, nowMs),
+      };
+    });
+  }
+
+  public async claimAutoTap(userId: string) {
+    return this.store.withLock(`game:pet:${userId}`, async () => {
+      const user = this.requireUser(userId);
+      const nowMs = Date.now();
+      const boosts = this.store.ensureUserBoosts(user, nowMs);
+      const pending = getAutoTapPendingSpark(
+        boosts.autoTapLevel,
+        boosts.lastAutoTapClaimMs,
+        nowMs,
+      );
+      if (pending < 1) {
+        throw new ConflictException('AUTOTAP_NOTHING_TO_CLAIM');
+      }
+
+      boosts.lastAutoTapClaimMs = nowMs;
+      await this.ledger.credit({
+        idempotencyKey: `autotap:${userId}:${nowMs}`,
+        userId,
+        currency: CurrencyCode.SPARK,
+        type: 'TAP_REWARD',
+        amount: pending,
+        source: 'boost:autotap',
+        destination: `wallet:${userId}:SPARK`,
+        referenceId: `lvl:${boosts.autoTapLevel}`,
+      });
+
+      return {
+        sparkEarned: pending,
+        boosts: this.getBoostsPayload(userId, nowMs),
         wallets: this.ledger.getUserWallets(userId),
       };
     });
@@ -390,6 +672,8 @@ export class GameService {
       });
       pet[attr] += 5;
       pet.power = calculatePetPower(pet);
+      const user = this.requireUser(userId);
+      this.store.bumpActivity(user, 'upgrades', 1);
       return {
         attribute: attr,
         sparkSpent: cost,
@@ -562,7 +846,7 @@ export class GameService {
       this.syncPet(pet, nowMs);
       if (pet.energy < loc.energyCost) throw new ConflictException('PET_TOO_TIRED');
 
-      const mood = calculateMood(pet);
+      const mood = this.getMood(pet, nowMs);
       pet.sleeping = false;
       pet.energy -= loc.energyCost;
       pet.awayUntilMs = nowMs + loc.durationSec * 1000;
@@ -722,6 +1006,8 @@ export class GameService {
         pet_level: maxLevel,
         evolution: maxEvo,
         referrals: qualifiedRefs,
+        taps: user.totalTaps ?? 0,
+        boosts: user.totalBoostUpgrades ?? 0,
       };
       const progress = progressByMetric[ach.metric] ?? 0;
       return {

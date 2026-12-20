@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Check, Egg, PawPrint, Pencil, Shield, Sparkles, Star, Swords, Wind } from 'lucide-react';
+import { Check, Egg, Gamepad2, Heart, PawPrint, Pencil, Shield, Sparkles, Star, Swords, Utensils, Wind } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { EggArt } from '../components/EggArt';
 import { PetAvatar } from '../components/PetAvatar';
@@ -175,6 +175,57 @@ const Collection: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }
                 <button type="button" disabled={!!busy} onClick={() => run('activate', `/v1/pets/${pet.id}/activate`, undefined, () => t('now_main'))} className="btn btn-gold w-full">
                   <Star className="h-4 w-4" aria-hidden="true" /> {t('make_main')}
                 </button>
+              )}
+
+              {!pet.expedition && (
+                <div className="card p-3.5">
+                  <div className="mb-2.5 flex items-center justify-between">
+                    <span className="font-display text-[15px] font-bold tracking-tight">{t('care_section')}</span>
+                    <span className="chip bg-white/[0.08] text-xs text-ink-soft">
+                      {t(`mood_${moodLabelOf(mood)}`)} · {mood}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={!!busy || n.hunger >= 95 || profile.wallets.SPARK < (profile.economy?.feedCostSpark ?? 60)}
+                      onClick={() => run('feed', `/v1/pets/${pet.id}/feed`, undefined, () => t('act_feed'))}
+                      className="btn btn-white flex-col gap-0.5 py-2.5 text-xs"
+                    >
+                      <Utensils className="h-4 w-4 text-gold-light" aria-hidden="true" />
+                      <span>{n.hunger >= 95 ? t('act_full') : t('act_feed')}</span>
+                      {n.hunger < 95 && (
+                        <span className="inline-flex items-center gap-0.5 text-[10px] text-gold-light">
+                          <SparkIcon size={10} /> {profile.economy?.feedCostSpark ?? 60}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!!busy || (pet.playReadyInSec ?? 0) > 0 || n.energy < (profile.economy?.playEnergyCost ?? 12)}
+                      onClick={() => run('play', `/v1/pets/${pet.id}/play`, undefined, () => t('act_play'))}
+                      className="btn btn-white flex-col gap-0.5 py-2.5 text-xs"
+                    >
+                      <Gamepad2 className="h-4 w-4 text-candy-blue" aria-hidden="true" />
+                      <span>{t('act_play')}</span>
+                      <span className="text-[10px] text-ink-soft">
+                        {(pet.playReadyInSec ?? 0) > 0 ? `${Math.ceil(pet.playReadyInSec / 60)}${t('unit_m')}` : `-${profile.economy?.playEnergyCost ?? 12}⚡`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!!busy || (pet.cuddleReadyInSec ?? 0) > 0}
+                      onClick={() => run('cuddle', `/v1/pets/${pet.id}/cuddle`, undefined, () => t('act_cuddle'))}
+                      className="btn btn-white flex-col gap-0.5 py-2.5 text-xs"
+                    >
+                      <Heart className="h-4 w-4 text-candy-pink" aria-hidden="true" />
+                      <span>{t('act_cuddle')}</span>
+                      <span className="text-[10px] text-ink-soft">
+                        {(pet.cuddleReadyInSec ?? 0) > 0 ? `${Math.ceil(pet.cuddleReadyInSec / 60)}${t('unit_m')}` : '+6💖'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
               )}
 
               <div className="card p-3.5">

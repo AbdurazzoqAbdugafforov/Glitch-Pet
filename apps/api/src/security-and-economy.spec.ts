@@ -742,4 +742,167 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
     expect(r3.pet.energy).toBe(0);
     await expect(game.tapPet(user.id, pet.id, 1)).rejects.toThrow(/PET_TOO_TIRED/);
   });
+
+  it('23. Boost upgrades (multitap, energyLimit, daily fullEnergy & turbo) and new daily missions work end-to-end', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '6011', username: 'boost_tester' });
+    const pet = game.getUserPets(user.id)[0];
+
+    // Upgrade multitap (cost 500) -> Lv 2 (+1 SPARK/tap -> Bronze tapPower becomes 2)
+    const upTap = await game.upgradeBoost(user.id, 'multitap');
+    expect(upTap.newLevel).toBe(2);
+    expect(upTap.pet!.tapPower).toBe(2);
+
+    // Upgrade energyLimit (cost 500) -> Lv 2 (maxEnergy 150, immediately topped up to 150)
+    const upLim = await game.upgradeBoost(user.id, 'energyLimit');
+    expect(upLim.newLevel).toBe(2);
+    expect(upLim.pet!.maxEnergy).toBe(150);
+    expect(upLim.pet!.energy).toBe(150);
+
+    // Tapping 50 times spends 50 energy (100 left) and earns 50 * 2 = 100 SPARK
+    const tapped = await game.tapPet(user.id, pet.id, 50);
+    expect(tapped.sparkEarned).toBe(100);
+    expect(tapped.pet.energy).toBe(100);
+
+    // Daily Full Energy refills back to 150
+    const refilled = await game.activateDailyBooster(user.id, 'fullEnergy', pet.id);
+    expect(refilled.pet.energy).toBe(150);
+    expect(refilled.boosts.daily.fullEnergyRemaining).toBe(2);
+
+    // Daily Turbo 3x gives 3x SPARK with 0 energy cost
+    const turbo = await game.activateDailyBooster(user.id, 'turbo', pet.id);
+    expect(turbo.boosts.daily.turboActive).toBe(true);
+    const turboTap = await game.tapPet(user.id, pet.id, 10);
+    expect(turboTap.sparkEarned).toBe(10 * 2 * 3);
+    expect(turboTap.pet.energy).toBe(150);
+
+    // Verify daily_taps_50 and daily_upgrade_1 missions are now ready to claim!
+    const missions = engagement.listMissions(user.id);
+    const mTaps = missions.find((m) => m.code === 'daily_taps_50')!;
+    const mUp = missions.find((m) => m.code === 'daily_upgrade_1')!;
+    expect(mTaps.readyToClaim).toBe(true);
+    expect(mUp.readyToClaim).toBe(true);
+  });
+
+  it('24. Rewarded video grants 5 Gift Coins + 350 SPARK per watch and enforces daily limit under concurrency', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '6012', username: 'ad_tester' });
+
+    const r1 = await engagement.recordRewardedAdWatch(user.id, 'adsgram', 'imp_unique_1');
+    expect(r1.idempotentReplay).toBe(false);
+    expect(r1.rewardGiftCoins).toBe(5);
+    expect(r1.rewardSpark).toBe(350);
+    expect(store.getWallet(user.id, CurrencyCode.GIFT_CREDITS).available).toBe(5);
+
+    // Duplicate impressionId is idempotent
+    const replay = await engagement.recordRewardedAdWatch(user.id, 'adsgram', 'imp_unique_1');
+    expect(replay.idempotentReplay).toBe(true);
+    expect(store.getWallet(user.id, CurrencyCode.GIFT_CREDITS).available).toBe(5);
+
+    // Launch 6 concurrent watches -> only 4 more should succeed (daily limit = 5 total = 25 Gift Coins)
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, (_, i) =>
+        engagement.recordRewardedAdWatch(user.id, 'adsgram', `imp_burst_${i}`),
+      ),
+    );
+    const ok = results.filter((r) => r.status === 'fulfilled');
+    const failed = results.filter((r) => r.status === 'rejected');
+    expect(ok.length).toBe(4);
+    expect(failed.length).toBe(2);
+    expect(store.getWallet(user.id, CurrencyCode.GIFT_CREDITS).available).toBe(25);
+  });
+
+  it('25. Gifts catalog integrates Telegram getAvailableGifts sticker metadata while keeping game prices separate', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '6013', username: 'tg_gifts_user' });
+
+    // Mock getAvailableGifts returning TGS, WEBM, and WEBP stickers
+    adapter.getAvailableGifts = async () => ({
+      ok: true,
+      gifts: [
+        {
+          id: '5170233102089322756',
+          star_count: 15,
+          sticker: {
+            file_id: 'CAACAgIAA_bear_tgs',
+            file_unique_id: 'u_bear',
+            width: 512,
+            height: 512,
+            is_animated: true,
+            is_video: false,
+          },
+        },
+        {
+          id: '5170145012310081615',
+          star_count: 25,
+          sticker: {
+            file_id: 'CAACAgIAA_heart_webm',
+            file_unique_id: 'u_heart',
+            width: 512,
+            height: 512,
+            is_animated: false,
+            is_video: true,
+          },
+        },
+      ],
+    });
+
+    const catalog = await gifts.listCatalog(user.id);
+    const bear = catalog.find((g) => g.id === 'gift_cyber_bear')!;
+    const heart = catalog.find((g) => g.id === 'gift_neon_heart')!;
+
+    // Game coin prices remain separate from Telegram star_count
+    expect(bear.giftCoinPrice).toBe(150);
+    expect(bear.telegramSticker).toMatchObject({
+      giftId: '5170233102089322756',
+      fileId: 'CAACAgIAA_bear_tgs',
+      format: 'tgs',
+      url: '/v1/gifts/sticker/CAACAgIAA_bear_tgs',
+      starCount: 15,
+    });
+    expect(heart.giftCoinPrice).toBe(350);
+    expect(heart.telegramSticker?.format).toBe('webm');
+
+    // Graceful fallback when Telegram API is unavailable
+    adapter.getAvailableGifts = async () => ({ ok: false, gifts: [] });
+    const fallbackCatalog = await gifts.listCatalog(user.id);
+    expect(fallbackCatalog.length).toBeGreaterThanOrEqual(5);
+    expect(fallbackCatalog[0].telegramSticker).toBeNull();
+
+    // Sticker proxy rejects non-allowlisted file_ids
+    expect(await adapter.downloadGiftStickerFile('arbitrary_unlisted_file_id')).toBeNull();
+  });
+
+  it('26. Gift unlock requires referred friends to be active for at least 7 days', async () => {
+    const { user } = await auth.authenticateSandbox({ telegramId: '6020', username: 'active_ref_owner' });
+    user.battlesWon = 5;
+    user.loginStreak = 5;
+    game.getUserPets(user.id)[0].level = 6;
+
+    // Create 5 real invited friends who finished their expedition (isQualified = true) but only 3 active days
+    const friendUsers = [];
+    for (let i = 1; i <= 5; i++) {
+      const f = await auth.authenticateSandbox({
+        telegramId: `6020${i}`,
+        username: `friend_days_${i}`,
+        referralCode: user.referralCode,
+      });
+      const fu = store.users.get(f.user.id)!;
+      fu.activeDays = 3;
+      fu.loginStreak = 3;
+      const ref = Array.from(store.referrals.values()).find((r) => r.refereeId === fu.id)!;
+      ref.isQualified = true;
+      friendUsers.push(fu);
+    }
+
+    const bear = store.gifts.get('gift_cyber_bear')!;
+    const evalBefore = gifts.evaluateGiftRequirements(user.id, bear);
+    expect(evalBefore.checks.qualifiedReferrals.current).toBe(0);
+    expect(evalBefore.allRequirementsMet).toBe(false);
+
+    // Once all 5 friends reach 7 active days, requirement is satisfied!
+    for (const fu of friendUsers) {
+      fu.activeDays = 7;
+    }
+    const evalAfter = gifts.evaluateGiftRequirements(user.id, bear);
+    expect(evalAfter.checks.qualifiedReferrals.current).toBe(5);
+    expect(evalAfter.allRequirementsMet).toBe(true);
+  });
 });

@@ -84,6 +84,21 @@ export class GameController {
     return this.game.tapPet(req.player.id, petId, body?.taps ?? 1);
   }
 
+  @Post('boosts/upgrade')
+  upgradeBoost(@Req() req: any, @Body() body: { boost: string }) {
+    return this.game.upgradeBoost(req.player.id, body?.boost);
+  }
+
+  @Post('boosts/daily')
+  activateDailyBooster(@Req() req: any, @Body() body: { booster: string; petId?: string }) {
+    return this.game.activateDailyBooster(req.player.id, body?.booster, body?.petId);
+  }
+
+  @Post('boosts/autotap/claim')
+  claimAutoTap(@Req() req: any) {
+    return this.game.claimAutoTap(req.player.id);
+  }
+
   @Get('expeditions')
   listExpeditions(@Req() req: any) {
     return this.game.listExpeditions(req.player.id);

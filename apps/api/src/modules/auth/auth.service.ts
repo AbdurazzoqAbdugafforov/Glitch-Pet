@@ -114,6 +114,11 @@ export class AuthService {
         } else if (hoursSince > 48) {
           existing.loginStreak = 1;
         }
+        const today = utcDayKey();
+        if (existing.lastActiveDay !== today) {
+          existing.activeDays = (existing.activeDays ?? 1) + 1;
+          existing.lastActiveDay = today;
+        }
         existing.lastLoginAt = new Date().toISOString();
         return existing;
       }
@@ -155,6 +160,8 @@ export class AuthService {
         referredByUserId,
         onboardingCompleted: false,
         loginStreak: 1,
+        activeDays: 1,
+        lastActiveDay: utcDayKey(),
         lastLoginAt: now,
         battlesWon: 0,
         battlesLost: 0,

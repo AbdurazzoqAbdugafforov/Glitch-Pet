@@ -12,6 +12,7 @@ import {
   MissionVerificationMethod,
   PetRarity,
   RedemptionStatus,
+  UserBoostsState,
   UserStatus,
   calculatePetPower,
 } from '@glitch-pet/shared';
@@ -33,6 +34,8 @@ export interface UserRecord {
   referredByUserId?: string;
   onboardingCompleted: boolean;
   loginStreak: number;
+  activeDays?: number;
+  lastActiveDay?: string; // YYYY-MM-DD
   lastLoginAt: string;
   battlesWon: number;
   battlesLost: number;
@@ -43,6 +46,9 @@ export interface UserRecord {
   // v3 Care + Expedition progression
   totalExpeditions: number;
   totalCareActions: number;
+  totalTaps?: number;
+  totalBoostUpgrades?: number;
+  boosts?: UserBoostsState;
   daily: ActivityCounters & { period: string }; // UTC YYYY-MM-DD
   weekly: ActivityCounters & { period: string }; // ISO week, e.g. 2026-W51
   // Bot reminders
@@ -58,10 +64,21 @@ export interface ActivityCounters {
   battlesWon: number;
   eggsHatched: number;
   giftCoinsEarned: number;
+  taps: number;
+  upgrades: number;
 }
 
 export function emptyCounters(): ActivityCounters {
-  return { careActions: 0, expeditions: 0, battles: 0, battlesWon: 0, eggsHatched: 0, giftCoinsEarned: 0 };
+  return {
+    careActions: 0,
+    expeditions: 0,
+    battles: 0,
+    battlesWon: 0,
+    eggsHatched: 0,
+    giftCoinsEarned: 0,
+    taps: 0,
+    upgrades: 0,
+  };
 }
 
 export function utcDayKey(ms = Date.now()): string {
@@ -257,6 +274,7 @@ export interface ReferralRecord {
   refereeName: string;
   isQualified: boolean;
   qualifiedAt?: string;
+  activeDays?: number;
   rewardSparkPaid: number;
   rewardDnaPaid: number;
   createdAt: string;
@@ -333,6 +351,7 @@ export interface UserEggRecord {
 
 export interface GiftUnlockRequirements {
   minQualifiedReferrals: number;
+  minReferralActiveDays?: number;
   minPetLevel: number;
   minEvolutionStage: number;
   minBattlesWon: number;
@@ -413,7 +432,7 @@ export interface AchievementRecord {
   rewardSpark: number;
   rewardDna: number;
   targetValue: number;
-  metric: 'expeditions' | 'care' | 'battles_won' | 'pet_level' | 'referrals' | 'evolution';
+  metric: 'expeditions' | 'care' | 'battles_won' | 'pet_level' | 'referrals' | 'evolution' | 'taps' | 'boosts';
 }
 
 export interface AdminUserRecord {
@@ -633,15 +652,46 @@ export class StoreService {
   /** Rolls daily / weekly activity counters over when a new UTC period starts. */
   public rollActivityPeriods(user: UserRecord, nowMs = Date.now()): void {
     const day = utcDayKey(nowMs);
+    if (user.lastActiveDay !== day) {
+      user.activeDays = (user.activeDays ?? 0) + 1;
+      user.lastActiveDay = day;
+    }
     if (user.daily.period !== day) user.daily = { period: day, ...emptyCounters() };
+    if (typeof user.daily.taps !== 'number') user.daily.taps = 0;
+    if (typeof user.daily.upgrades !== 'number') user.daily.upgrades = 0;
     const week = isoWeekKey(nowMs);
     if (user.weekly.period !== week) user.weekly = { period: week, ...emptyCounters() };
+    if (typeof user.weekly.taps !== 'number') user.weekly.taps = 0;
+    if (typeof user.weekly.upgrades !== 'number') user.weekly.upgrades = 0;
+  }
+
+  public ensureUserBoosts(user: UserRecord, nowMs = Date.now()): UserBoostsState {
+    const day = utcDayKey(nowMs);
+    if (!user.boosts) {
+      user.boosts = {
+        multitapLevel: 1,
+        energyLimitLevel: 1,
+        rechargeSpeedLevel: 1,
+        autoTapLevel: 0,
+        lastAutoTapClaimMs: 0,
+        turboUntilMs: 0,
+        dailyFullEnergyUsed: 0,
+        dailyTurboUsed: 0,
+        dailyPeriod: day,
+      };
+    }
+    if (user.boosts.dailyPeriod !== day) {
+      user.boosts.dailyPeriod = day;
+      user.boosts.dailyFullEnergyUsed = 0;
+      user.boosts.dailyTurboUsed = 0;
+    }
+    return user.boosts;
   }
 
   public bumpActivity(user: UserRecord, key: keyof ActivityCounters, amount = 1, nowMs = Date.now()): void {
     this.rollActivityPeriods(user, nowMs);
-    user.daily[key] += amount;
-    user.weekly[key] += amount;
+    user.daily[key] = (user.daily[key] ?? 0) + amount;
+    user.weekly[key] = (user.weekly[key] ?? 0) + amount;
   }
 
   public seedDefaults(): void {
@@ -814,7 +864,7 @@ export class StoreService {
         sparkPrice: 65000,
         giftCoinPrice: 350,
         requirements: {
-          minQualifiedReferrals: 10,
+          minQualifiedReferrals: 5,
           minPetLevel: 10,
           minEvolutionStage: 2,
           minBattlesWon: 8,
@@ -839,7 +889,7 @@ export class StoreService {
         sparkPrice: 160000,
         giftCoinPrice: 750,
         requirements: {
-          minQualifiedReferrals: 20,
+          minQualifiedReferrals: 8,
           minPetLevel: 15,
           minEvolutionStage: 3,
           minBattlesWon: 20,
@@ -864,7 +914,7 @@ export class StoreService {
         sparkPrice: 420000,
         giftCoinPrice: 1500,
         requirements: {
-          minQualifiedReferrals: 35,
+          minQualifiedReferrals: 10,
           minPetLevel: 22,
           minEvolutionStage: 4,
           minBattlesWon: 40,
@@ -889,7 +939,7 @@ export class StoreService {
         sparkPrice: 850000,
         giftCoinPrice: 3000,
         requirements: {
-          minQualifiedReferrals: 50,
+          minQualifiedReferrals: 10,
           minPetLevel: 30,
           minEvolutionStage: 4,
           minBattlesWon: 75,
@@ -938,6 +988,57 @@ export class StoreService {
         verificationConfig: { minStreak: 1 },
         maxCompletionsPerUser: 1,
         currentCompletions: 124,
+      },
+      {
+        id: 'mis_daily_taps',
+        code: 'daily_taps_50',
+        type: MissionType.DAILY,
+        status: 'ACTIVE',
+        titleKey: 'missions.daily_taps.title',
+        descriptionKey: 'missions.daily_taps.desc',
+        titleFallback: 'Spark miner',
+        descriptionFallback: 'Tap the coin 50 times today.',
+        rewardCurrency: CurrencyCode.SPARK,
+        rewardAmount: 650,
+        bonusDna: 6,
+        verificationMethod: MissionVerificationMethod.AUTOMATIC_GAME_STATE,
+        verificationConfig: { dailyTaps: 50 },
+        maxCompletionsPerUser: 1,
+        currentCompletions: 0,
+      },
+      {
+        id: 'mis_daily_upgrade',
+        code: 'daily_upgrade_1',
+        type: MissionType.DAILY,
+        status: 'ACTIVE',
+        titleKey: 'missions.daily_upgrade.title',
+        descriptionKey: 'missions.daily_upgrade.desc',
+        titleFallback: 'Power up',
+        descriptionFallback: 'Upgrade any boost or pet stat today.',
+        rewardCurrency: CurrencyCode.SPARK,
+        rewardAmount: 800,
+        bonusDna: 8,
+        verificationMethod: MissionVerificationMethod.AUTOMATIC_GAME_STATE,
+        verificationConfig: { dailyUpgrades: 1 },
+        maxCompletionsPerUser: 1,
+        currentCompletions: 0,
+      },
+      {
+        id: 'mis_daily_battle',
+        code: 'daily_battle_1',
+        type: MissionType.DAILY,
+        status: 'ACTIVE',
+        titleKey: 'missions.daily_battle.title',
+        descriptionKey: 'missions.daily_battle.desc',
+        titleFallback: 'Arena fighter',
+        descriptionFallback: 'Fight 1 battle in the arena today.',
+        rewardCurrency: CurrencyCode.SPARK,
+        rewardAmount: 750,
+        bonusDna: 8,
+        verificationMethod: MissionVerificationMethod.AUTOMATIC_GAME_STATE,
+        verificationConfig: { dailyBattles: 1 },
+        maxCompletionsPerUser: 1,
+        currentCompletions: 0,
       },
       {
         id: 'mis_daily_care',
@@ -1188,6 +1289,8 @@ export class StoreService {
 
     // Seed Achievements
     const achievements: AchievementRecord[] = [
+      { id: 'ach_taps_500', code: 'taps_500', title: 'Tap Master', description: 'Tap the coin 500 times.', rewardSpark: 1500, rewardDna: 15, targetValue: 500, metric: 'taps' },
+      { id: 'ach_boosts_5', code: 'boosts_5', title: 'Overclock Pro', description: 'Upgrade boosts 5 times.', rewardSpark: 2500, rewardDna: 20, targetValue: 5, metric: 'boosts' },
       { id: 'ach_exp_10', code: 'expeditions_10', title: 'Explorer', description: 'Complete 10 expeditions.', rewardSpark: 1500, rewardDna: 15, targetValue: 10, metric: 'expeditions' },
       { id: 'ach_care_50', code: 'care_50', title: 'Best friend', description: 'Care for your pets 50 times.', rewardSpark: 1200, rewardDna: 10, targetValue: 50, metric: 'care' },
       { id: 'ach_win_3', code: 'win_3', title: 'Glitch Gladiator', description: 'Win 3 PvP arena battles.', rewardSpark: 2500, rewardDna: 20, targetValue: 3, metric: 'battles_won' },

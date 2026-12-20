@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronRight, Coins, Compass, Gift, ListChecks, PawPrint } from 'lucide-react';
+import { Coins, Compass, Gift, ListChecks, PawPrint } from 'lucide-react';
 import { GiftCoinIcon } from './components/CreatureArt';
 import { PetAvatar } from './components/PetAvatar';
 import { ProfileSheet } from './components/ProfileSheet';
@@ -40,7 +40,7 @@ export default function App() {
   });
   const [toast, setToast] = useState<{ id: number; msg: string; tone: 'success' | 'error' } | null>(null);
 
-  const t = createTranslator(locale);
+  const t = useMemo(() => createTranslator(locale), [locale]);
 
   const notify = useCallback((msg: string, tone: 'success' | 'error' = 'success') => {
     const id = Date.now();
@@ -82,7 +82,9 @@ export default function App() {
   });
 
   const refreshAll = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: ['profile'] });
+    void queryClient.invalidateQueries({ queryKey: ['profile'] });
+    void queryClient.invalidateQueries({ queryKey: ['missions'] });
+    void queryClient.invalidateQueries({ queryKey: ['achievements'] });
   }, [queryClient]);
 
   if (!authReady || profileQuery.isLoading) {
@@ -183,22 +185,20 @@ export default function App() {
 
   return (
     <div className={`${tab === 'home' ? 'notcoin-bg' : 'notcoin-bg-subtle'} mx-auto min-h-screen max-w-md pb-28 text-ink`}>
-      {/* Notcoin-style top bar with frosted squad/profile pill + currency pill */}
+      {/* Top bar: compact avatar icon (no profile text) + currency pill */}
       <header className="sticky top-0 z-30 flex items-center justify-between gap-2 bg-black/55 px-4 pb-2.5 pt-3 backdrop-blur-xl">
         <button
           type="button"
           onClick={() => setProfileOpen(true)}
-          className="relative flex min-w-0 cursor-pointer items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.07] py-1 pl-1 pr-2.5 backdrop-blur-md transition active:scale-95"
-          aria-label={t('profile')}
+          className="relative flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.07] p-0.5 backdrop-blur-md transition active:scale-95"
+          aria-label={profile.user.displayName || 'Account'}
         >
           <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black text-[#161000]"
+            className="flex h-full w-full items-center justify-center rounded-full text-xs font-black text-[#161000]"
             style={{ background: 'linear-gradient(180deg, #FFE270 0%, #FFB800 100%)' }}
           >
             {(profile.user.displayName || 'G').slice(0, 1).toUpperCase()}
           </span>
-          <span className="max-w-[92px] truncate text-[13px] font-bold text-white">{profile.user.displayName}</span>
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-soft" aria-hidden="true" />
           {profile.unreadNotifications > 0 && (
             <span className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-gold px-1 text-[10px] font-extrabold text-[#161000] ring-2 ring-black">
               {profile.unreadNotifications}

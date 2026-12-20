@@ -103,7 +103,7 @@ const Expeditions: React.FC<ViewProps> = ({ profile, onRefresh, t, fail }) => {
           <h2 className="px-1 font-display text-base font-extrabold tracking-tight text-white">{t('exp_active')}</h2>
           {active.map(({ pet, exp }) => {
             const left = Math.max(0, Math.ceil((exp.endsAtMs - now) / 1000));
-            const progress = ((now - exp.startedAtMs) / (exp.endsAtMs - exp.startedAtMs)) * 100;
+            const progress = Math.min(100, Math.max(0, ((now - exp.startedAtMs) / Math.max(1, exp.endsAtMs - exp.startedAtMs)) * 100));
             return (
               <div key={exp.id} className="card flex items-center gap-3 p-3">
                 <PetAvatar speciesSlug={pet.speciesSlug} skin={pet.activeSkin} stage={pet.evolutionStage} mood="happy" size={52} animate={false} />

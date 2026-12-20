@@ -18,7 +18,7 @@ import {
   StarPaymentRecord,
   StoreService,
 } from '../../common/store.service';
-import { TelegramGiftAdapter } from './telegram-gift.adapter';
+import { TelegramGiftAdapter, TelegramGiftMeta } from './telegram-gift.adapter';
 
 @Injectable()
 export class GiftsService {
@@ -33,19 +33,27 @@ export class GiftsService {
     const pets = Array.from(this.store.pets.values()).filter((p) => p.userId === userId);
     const maxPetLevel = Math.max(1, ...pets.map((p) => p.level));
     const maxEvolutionStage = Math.max(1, ...pets.map((p) => p.evolutionStage));
-    const qualifiedReferrals = Array.from(this.store.referrals.values()).filter(
-      (r) => r.referrerId === userId && r.isQualified,
-    ).length;
-    const battlesWon = user?.battlesWon ?? 0;
-    const loginStreak = user?.loginStreak ?? 1;
 
     const req = gift.requirements ?? {
       minQualifiedReferrals: 5,
+      minReferralActiveDays: 7,
       minPetLevel: 5,
       minEvolutionStage: 1,
       minBattlesWon: 3,
       minLoginStreak: 3,
     };
+    const minRefActiveDays = req.minReferralActiveDays ?? 7;
+
+    const qualifiedReferrals = Array.from(this.store.referrals.values()).filter((r) => {
+      if (r.referrerId !== userId || !r.isQualified) return false;
+      const referee = this.store.users.get(r.refereeId);
+      const activeDays = referee
+        ? Math.max(referee.activeDays ?? 1, referee.loginStreak ?? 1)
+        : (r.activeDays ?? minRefActiveDays);
+      return activeDays >= minRefActiveDays;
+    }).length;
+    const battlesWon = user?.battlesWon ?? 0;
+    const loginStreak = user?.loginStreak ?? 1;
 
     const checks = {
       qualifiedReferrals: {
@@ -99,32 +107,81 @@ export class GiftsService {
     };
   }
 
-  public listCatalog(userId: string) {
+  private stickerPayload(tgGift: TelegramGiftMeta) {
+    const st = tgGift.sticker;
+    const format: 'tgs' | 'webm' | 'webp' = st.is_animated
+      ? 'tgs'
+      : st.is_video
+        ? 'webm'
+        : 'webp';
+    return {
+      giftId: tgGift.id,
+      fileId: st.file_id,
+      format,
+      url: `/v1/gifts/sticker/${encodeURIComponent(st.file_id)}`,
+      thumbnailUrl: st.thumbnail?.file_id
+        ? `/v1/gifts/sticker/${encodeURIComponent(st.thumbnail.file_id)}`
+        : undefined,
+      width: st.width || 512,
+      height: st.height || 512,
+      starCount: tgGift.star_count,
+    };
+  }
+
+  public async listCatalog(userId: string) {
     const giftCoinBalance = this.store.getWallet(userId, CurrencyCode.GIFT_CREDITS).available;
     const defaultCommission = this.store.economy.defaultStarsCommission;
 
-    return Array.from(this.store.gifts.values())
-      .filter((g) => g.isEnabled)
-      .map((g) => {
-        const starsCommission = g.starsCommission ?? defaultCommission;
-        const inStock = g.remainingStock === null || g.remainingStock > 0;
-        const available = inStock && g.fulfillmentMode !== GiftFulfillmentMode.UNAVAILABLE;
-        const reqEval = this.evaluateGiftRequirements(userId, g);
-        const hasEnoughGiftCoins = giftCoinBalance >= g.giftCoinPrice;
-        const eligible = available && reqEval.allRequirementsMet && hasEnoughGiftCoins;
-        return {
-          ...g,
-          starsCommission,
-          inStock,
-          eligible,
-          eligibleWithGiftCoins: hasEnoughGiftCoins,
-          requirementChecks: reqEval.checks,
-          allRequirementsMet: reqEval.allRequirementsMet,
-          unmetReasons: reqEval.unmetReasons,
-          missingGiftCoins: Math.max(0, g.giftCoinPrice - giftCoinBalance),
-          providerMode: this.telegramAdapter.mode,
-        };
-      });
+    // Fetch live Telegram Gift metadata (cached 10m on server); game prices/rarity/stock stay in game DB.
+    const tgRes = await this.telegramAdapter.getAvailableGifts();
+    const tgGifts = tgRes.ok ? tgRes.gifts : [];
+    const tgById = new Map(tgGifts.map((t) => [t.id, t]));
+    const usedTgIds = new Set<string>();
+
+    const enabledGifts = Array.from(this.store.gifts.values()).filter((g) => g.isEnabled);
+    // Reserve exact ID matches first so fallback matching never steals another gift's exact Telegram ID
+    for (const g of enabledGifts) {
+      if (g.telegramGiftId && tgById.has(g.telegramGiftId)) {
+        usedTgIds.add(g.telegramGiftId);
+      }
+    }
+
+    return enabledGifts.map((g) => {
+      const starsCommission = g.starsCommission ?? defaultCommission;
+      const inStock = g.remainingStock === null || g.remainingStock > 0;
+      const available = inStock && g.fulfillmentMode !== GiftFulfillmentMode.UNAVAILABLE;
+      const reqEval = this.evaluateGiftRequirements(userId, g);
+      const hasEnoughGiftCoins = giftCoinBalance >= g.giftCoinPrice;
+      const eligible = available && reqEval.allRequirementsMet && hasEnoughGiftCoins;
+
+      let matchedTg: TelegramGiftMeta | undefined = g.telegramGiftId
+        ? tgById.get(g.telegramGiftId)
+        : undefined;
+      if (!matchedTg && tgGifts.length > 0) {
+        const candidates = tgGifts.filter((t) => !usedTgIds.has(t.id));
+        const pool = candidates.length > 0 ? candidates : tgGifts;
+        matchedTg = [...pool].sort(
+          (a, b) =>
+            Math.abs(a.star_count - g.procurementCostStars) -
+            Math.abs(b.star_count - g.procurementCostStars),
+        )[0];
+        if (matchedTg) usedTgIds.add(matchedTg.id);
+      }
+
+      return {
+        ...g,
+        starsCommission,
+        inStock,
+        eligible,
+        eligibleWithGiftCoins: hasEnoughGiftCoins,
+        requirementChecks: reqEval.checks,
+        allRequirementsMet: reqEval.allRequirementsMet,
+        unmetReasons: reqEval.unmetReasons,
+        missingGiftCoins: Math.max(0, g.giftCoinPrice - giftCoinBalance),
+        providerMode: this.telegramAdapter.mode,
+        telegramSticker: matchedTg ? this.stickerPayload(matchedTg) : null,
+      };
+    });
   }
 
   public getUserOrders(userId: string) {

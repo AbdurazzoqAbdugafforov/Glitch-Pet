@@ -271,7 +271,7 @@ export const DEFAULT_ECONOMY_CONFIG: EconomyConfig = {
   referralQualifyingExpeditions: 1,
   defaultStarsCommission: 25,
   adRewardSpark: 350,
-  adRewardGiftCoins: 0,
+  adRewardGiftCoins: 5,
   dailyAdWatchLimit: 5,
   maxGiftCoinEggDrop: 3,
   updatedAt: new Date().toISOString(),
@@ -310,6 +310,7 @@ export function projectPetNeeds(
     'hungerDecayPerHour' | 'joyDecayPerHour' | 'energyRegenPerHour' | 'sleepEnergyRegenPerHour'
   >,
   nowMs: number,
+  opts?: { maxEnergy?: number; energyRegenBonusPerHour?: number },
 ): { hunger: number; joy: number; energy: number } {
   const elapsedH = Math.max(0, nowMs - state.needsUpdatedMs) / 3_600_000;
 
@@ -325,16 +326,86 @@ export function projectPetNeeds(
   const joy = clampNeed(state.joy - joyRate * calmH - joyRate * 2 * grumpyH);
 
   // Energy only regenerates while the pet is at home.
+  const maxEnergy = Math.max(100, opts?.maxEnergy ?? 100);
+  const regenBonus = Math.max(0, opts?.energyRegenBonusPerHour ?? 0);
   const regenFromMs = Math.max(state.needsUpdatedMs, state.awayUntilMs || 0);
   const regenH = Math.max(0, nowMs - regenFromMs) / 3_600_000;
-  const regenRate = state.sleeping ? eco.sleepEnergyRegenPerHour : eco.energyRegenPerHour;
-  const energy = clampNeed(state.energy + regenRate * regenH);
+  const regenRate = state.sleeping
+    ? eco.sleepEnergyRegenPerHour + regenBonus * 1.5
+    : eco.energyRegenPerHour + regenBonus;
+  const energy = Math.min(maxEnergy, Math.max(0, state.energy + regenRate * regenH));
 
   return { hunger, joy, energy };
 }
 
-export function calculateMood(needs: { hunger: number; joy: number; energy: number }): number {
-  return Math.round(needs.hunger * 0.4 + needs.joy * 0.35 + needs.energy * 0.25);
+export function calculateMood(
+  needs: { hunger: number; joy: number; energy: number },
+  maxEnergy = 100,
+): number {
+  const energyPct = Math.min(100, Math.max(0, (needs.energy / Math.max(1, maxEnergy)) * 100));
+  return Math.round(needs.hunger * 0.4 + needs.joy * 0.35 + energyPct * 0.25);
+}
+
+// ============================================================================
+// BOOSTS & TAP UPGRADES (Multitap, Energy Limit, Recharge Speed, Auto-Tap, Daily)
+// ============================================================================
+
+export type BoostKey = 'multitap' | 'energyLimit' | 'rechargeSpeed' | 'autoTap';
+export type DailyBoosterKey = 'fullEnergy' | 'turbo';
+
+export interface UserBoostsState {
+  multitapLevel: number;
+  energyLimitLevel: number;
+  rechargeSpeedLevel: number;
+  autoTapLevel: number;
+  lastAutoTapClaimMs: number;
+  turboUntilMs: number;
+  dailyFullEnergyUsed: number;
+  dailyTurboUsed: number;
+  dailyPeriod: string;
+}
+
+export const BOOST_CONFIG = {
+  multitap: { maxLevel: 15, baseCost: 500, costMult: 1.9 },
+  energyLimit: { maxLevel: 15, baseCost: 500, costMult: 1.85, perLevel: 50 },
+  rechargeSpeed: { maxLevel: 10, baseCost: 800, costMult: 2.0, bonusPerLevelPerHour: 60 },
+  autoTap: { maxLevel: 5, baseCost: 2500, costMult: 2.4, sparkPerHourPerLevel: 120, maxAccrualHours: 6 },
+  dailyFullEnergyLimit: 3,
+  dailyTurboLimit: 3,
+  turboDurationSec: 30,
+  turboMultiplier: 3,
+} as const;
+
+export function getMaxEnergyForLevel(energyLimitLevel = 1): number {
+  return 100 + Math.max(0, energyLimitLevel - 1) * BOOST_CONFIG.energyLimit.perLevel;
+}
+
+export function getEnergyRegenBonusForLevel(rechargeSpeedLevel = 1): number {
+  return Math.max(0, rechargeSpeedLevel - 1) * BOOST_CONFIG.rechargeSpeed.bonusPerLevelPerHour;
+}
+
+export function getBoostUpgradeCost(boost: BoostKey, currentLevel: number): number | null {
+  const cfg = BOOST_CONFIG[boost];
+  if (currentLevel >= cfg.maxLevel) return null;
+  const step = boost === 'autoTap' ? Math.max(0, currentLevel) : Math.max(0, currentLevel - 1);
+  return Math.round((cfg.baseCost * Math.pow(cfg.costMult, step)) / 50) * 50;
+}
+
+export function getAutoTapRatePerHour(autoTapLevel = 0): number {
+  return Math.max(0, autoTapLevel) * BOOST_CONFIG.autoTap.sparkPerHourPerLevel;
+}
+
+export function getAutoTapPendingSpark(
+  autoTapLevel: number,
+  lastClaimMs: number,
+  nowMs: number,
+): number {
+  if (autoTapLevel <= 0 || !lastClaimMs) return 0;
+  const elapsedHours = Math.min(
+    BOOST_CONFIG.autoTap.maxAccrualHours,
+    Math.max(0, nowMs - lastClaimMs) / 3_600_000,
+  );
+  return Math.floor(elapsedHours * getAutoTapRatePerHour(autoTapLevel));
 }
 
 // ============================================================================

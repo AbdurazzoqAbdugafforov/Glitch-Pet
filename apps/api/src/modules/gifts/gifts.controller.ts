@@ -4,12 +4,15 @@ import {
   ForbiddenException,
   Get,
   Headers,
+  NotFoundException,
   Param,
   Post,
   Req,
+  Res,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { PlayerAuthGuard } from '../../common/auth.guard';
 import { PersistenceService } from '../../common/persistence.service';
 import { telegramWebhookSecret } from '../../common/platform-env';
@@ -28,8 +31,24 @@ export class GiftsController {
 
   @Get('gifts')
   @UseGuards(PlayerAuthGuard)
-  listGifts(@Req() req: any) {
-    return { gifts: this.gifts.listCatalog(req.player.id) };
+  async listGifts(@Req() req: any) {
+    return { gifts: await this.gifts.listCatalog(req.player.id) };
+  }
+
+  /**
+   * Secure backend proxy for official Telegram Gift stickers (TGS/Lottie JSON, WEBM, WEBP).
+   * Strictly allowlisted to file_ids returned by Telegram `getAvailableGifts`; never exposes Bot Token.
+   */
+  @Get('gifts/sticker/:fileId')
+  async getGiftSticker(@Param('fileId') fileId: string, @Res() res: Response) {
+    const file = await this.telegramAdapter.downloadGiftStickerFile(fileId);
+    if (!file) {
+      throw new NotFoundException('GIFT_STICKER_NOT_FOUND');
+    }
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    res.setHeader('X-Sticker-Format', file.format);
+    res.send(file.buffer);
   }
 
   @Post('gifts/redeem')

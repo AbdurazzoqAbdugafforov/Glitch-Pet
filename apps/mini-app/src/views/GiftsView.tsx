@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Check, CheckCircle2, Clock, Flame, Gift, Lock, Package, Sparkles, Star, Trophy, TrendingUp, Users } from 'lucide-react';
 import type { ViewProps } from '../App';
-import { GiftArt, GiftCoinIcon } from '../components/CreatureArt';
+import { GiftCoinIcon } from '../components/CreatureArt';
+import { TelegramGiftSticker } from '../components/TelegramGiftSticker';
 import { EmptyState, ProgressBar, Segmented, Sheet, haptic } from '../components/ui';
 import { apiRequest } from '../lib/api';
 import { RARITY_COLORS, fmt } from '../lib/game';
@@ -155,7 +156,7 @@ export const GiftsView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, 
                       </span>
                     )}
                     <div className="my-1 flex h-24 w-full items-center justify-center rounded-2xl" style={{ background: c.bg }}>
-                      <GiftArt imageKey={g.imageKey} size={78} />
+                      <TelegramGiftSticker sticker={g.telegramSticker} size={78} name={g.name} />
                     </div>
                     <div className="mt-1 w-full truncate text-center text-sm font-bold text-white">{g.name}</div>
                     <div className="mt-1 flex items-center gap-1 num text-[15px] text-gold-light">
@@ -187,7 +188,9 @@ export const GiftsView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, 
       <Sheet open={!!selected} onClose={() => setSelected(null)}>
         {selected && (
           <div className="space-y-4 text-center">
-            <div className="flex justify-center"><GiftArt imageKey={selected.imageKey} size={126} /></div>
+            <div className="flex justify-center">
+              <TelegramGiftSticker sticker={selected.telegramSticker} size={132} name={selected.name} />
+            </div>
             <div>
               <div className="font-display text-xl font-extrabold tracking-tight">{selected.name}</div>
               {selected.description && <p className="mt-1 text-sm font-medium text-ink-soft">{selected.description}</p>}

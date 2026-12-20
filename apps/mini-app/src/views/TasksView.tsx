@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ArrowRight,
   Award,
   Check,
   Compass,
@@ -8,10 +9,12 @@ import {
   Egg,
   ExternalLink,
   Flame,
+  Hand,
   Heart,
   ListChecks,
   Megaphone,
   PlayCircle,
+  Rocket,
   Share2,
   Sparkles,
   Swords,
@@ -35,6 +38,9 @@ const GROUPS = [
 
 const MISSION_ICON: Record<string, React.ElementType> = {
   daily_login: Flame,
+  daily_taps: Hand,
+  daily_upgrade: Rocket,
+  daily_battle: Swords,
   daily_care: Heart,
   daily_expedition: Compass,
   weekly_expeditions: Compass,
@@ -51,33 +57,119 @@ const MISSION_ICON: Record<string, React.ElementType> = {
   event_genesis: Sparkles,
 };
 
+function missionTargetTab(m: any): 'home' | 'adventure' | 'pets' | null {
+  const cfg = m.verificationConfig ?? {};
+  if (cfg.dailyTaps || cfg.dailyUpgrades || cfg.minStreak) return 'home';
+  if (cfg.dailyBattles || cfg.weeklyWins || cfg.dailyExpeditions || cfg.weeklyExpeditions) return 'adventure';
+  if (cfg.dailyCare || cfg.dailyEggsHatched || cfg.minEvolutionStage) return 'pets';
+  return null;
+}
+
+function sortMissions(list: any[]) {
+  return [...list].sort((a, b) => {
+    const rank = (m: any) => (m.readyToClaim ? 0 : !m.completed ? 1 : 2);
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    const pctA = a.target ? a.progress / a.target : 0;
+    const pctB = b.target ? b.progress / b.target : 0;
+    return pctB - pctA;
+  });
+}
+
 export const TasksView: React.FC<ViewProps> = (props) => {
   const { t } = props;
   const [mode, setMode] = useState<'missions' | 'achievements' | 'friends'>('missions');
+
+  const missionsQuery = useQuery({ queryKey: ['missions'], queryFn: () => apiRequest<any[]>('/v1/missions') });
+  const achQuery = useQuery({ queryKey: ['achievements'], queryFn: () => apiRequest<any>('/v1/achievements') });
+
+  const allMissions: any[] = Array.isArray(missionsQuery.data)
+    ? missionsQuery.data
+    : (missionsQuery.data as any)?.missions ?? [];
+  const allAch: any[] = Array.isArray(achQuery.data) ? achQuery.data : achQuery.data?.achievements ?? [];
+
+  const missionsReady = allMissions.filter(
+    (m) => m.readyToClaim && !(Number(m.verificationConfig?.minReferrals) > 0),
+  ).length;
+  const friendsReady = allMissions.filter(
+    (m) => m.readyToClaim && Number(m.verificationConfig?.minReferrals) > 0,
+  ).length;
+  const achReady = allAch.filter((a) => a.unlocked && !a.claimed).length;
+
   return (
     <div className="space-y-4">
       <Segmented
         value={mode}
         onChange={setMode}
         options={[
-          { value: 'missions', label: <><ListChecks className="h-3.5 w-3.5" aria-hidden="true" />{t('tab_missions')}</> },
-          { value: 'achievements', label: <><Award className="h-3.5 w-3.5" aria-hidden="true" />{t('tab_achievements')}</> },
-          { value: 'friends', label: <><Users className="h-3.5 w-3.5" aria-hidden="true" />{t('tab_friends')}</> },
+          {
+            value: 'missions',
+            label: (
+              <>
+                <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('tab_missions')}
+                {missionsReady > 0 && <BadgeDot count={missionsReady} />}
+              </>
+            ),
+          },
+          {
+            value: 'achievements',
+            label: (
+              <>
+                <Award className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('tab_achievements')}
+                {achReady > 0 && <BadgeDot count={achReady} />}
+              </>
+            ),
+          },
+          {
+            value: 'friends',
+            label: (
+              <>
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('tab_friends')}
+                {friendsReady > 0 && <BadgeDot count={friendsReady} />}
+              </>
+            ),
+          },
         ]}
       />
-      {mode === 'missions' && <Missions {...props} />}
-      {mode === 'achievements' && <Achievements {...props} />}
-      {mode === 'friends' && <Friends {...props} />}
+      {mode === 'missions' && <Missions {...props} missionsQuery={missionsQuery} />}
+      {mode === 'achievements' && <Achievements {...props} achQuery={achQuery} />}
+      {mode === 'friends' && <Friends {...props} missionsQuery={missionsQuery} />}
     </div>
   );
 };
 
+const BadgeDot: React.FC<{ count: number }> = ({ count }) => (
+  <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-gold px-1 text-[10px] font-black text-[#161000]">
+    {count}
+  </span>
+);
+
 const missionKey = (m: any) => String(m.titleKey ?? '').replace(/^missions\./, '').replace(/\.title$/, '');
 
-const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) => {
+const Missions: React.FC<ViewProps & { missionsQuery: any }> = ({
+  profile,
+  onRefresh,
+  t,
+  notify,
+  fail,
+  goTo,
+  missionsQuery,
+}) => {
   const [busy, setBusy] = useState<string | null>(null);
-  const missionsQuery = useQuery({ queryKey: ['missions'], queryFn: () => apiRequest<any[]>('/v1/missions') });
-  const missions: any[] = Array.isArray(missionsQuery.data) ? missionsQuery.data : (missionsQuery.data as any)?.missions ?? [];
+  const [openedIds, setOpenedIds] = useState<Record<string, boolean>>({});
+  const rawMissions: any[] = Array.isArray(missionsQuery.data)
+    ? missionsQuery.data
+    : (missionsQuery.data as any)?.missions ?? [];
+
+  // Deduplicate: referral milestones belong in the Friends tab so Missions stays focused.
+  const missions = useMemo(
+    () => rawMissions.filter((m) => !(Number(m.verificationConfig?.minReferrals) > 0)),
+    [rawMissions],
+  );
+  const readyCount = useMemo(() => missions.filter((m) => m.readyToClaim).length, [missions]);
 
   const tr = (key: string, fallback: string) => {
     const v = t(key);
@@ -101,7 +193,8 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
     }
   };
 
-  const openLink = (url: string) => {
+  const openLink = (mId: string, url: string) => {
+    setOpenedIds((prev) => ({ ...prev, [mId]: true }));
     const tg = (window as any).Telegram?.WebApp;
     if (url.startsWith('https://t.me/') && tg?.openTelegramLink) tg.openTelegramLink(url);
     else if (tg?.openLink) tg.openLink(url);
@@ -109,7 +202,12 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
   };
 
   const [adBusy, setAdBusy] = useState(false);
-  const [adsUsed, setAdsUsed] = useState<number | null>(null);
+  const adsLimit = profile.economy?.dailyAdWatchLimit ?? 5;
+  const adsUsed = profile.economy?.dailyAdsUsed ?? 0;
+  const adSpark = profile.economy?.adRewardSpark ?? 350;
+  const adGiftCoins = profile.economy?.adRewardGiftCoins ?? 5;
+  const adsExhausted = adsUsed >= adsLimit;
+
   const watchAd = async () => {
     setAdBusy(true);
     try {
@@ -118,9 +216,14 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
         method: 'POST',
         body: JSON.stringify({ providerId: 'adsgram_sandbox', impressionId }),
       });
-      setAdsUsed(res.dailyAdsUsed);
       haptic('success');
-      notify(t('ad_thanks'));
+      const gotSpark = res.rewardSpark ?? adSpark;
+      const gotGift = res.rewardGiftCoins ?? adGiftCoins;
+      const parts = [
+        gotSpark > 0 ? `+${fmt(gotSpark)} SPARK` : '',
+        gotGift > 0 ? `+${fmt(gotGift)} Gift Coins` : '',
+      ].filter(Boolean);
+      notify(`${t('ad_thanks')}${parts.length ? ` (${parts.join(' · ')})` : ''}`);
       onRefresh();
     } catch (err) {
       fail(err);
@@ -133,25 +236,37 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
 
   return (
     <>
-      {/* Notcoin Earn Highlight Banner */}
-      <div className="card flex items-center gap-3 border-gold/25 bg-gold/[0.07] p-3.5">
+      {readyCount > 0 && (
+        <div className="flex items-center justify-between rounded-2xl border border-gold/35 bg-gold/[0.1] px-3.5 py-2.5 text-xs font-bold text-gold-light">
+          <span className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {t('tasks_ready_banner').replace('{n}', String(readyCount))}
+          </span>
+        </div>
+      )}
+
+      {/* Rewarded Video Banner */}
+      <div className={`card flex items-center gap-3 border-gold/25 bg-gold/[0.07] p-3.5 ${adsExhausted ? 'opacity-60' : ''}`}>
         <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gold/20 text-gold-light ring-1 ring-gold/30">
           <PlayCircle className="h-6 w-6" aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="font-display text-[15px] font-bold leading-tight tracking-tight text-white">{t('ad_title')}</div>
           <div className="mt-0.5 text-xs font-medium text-ink-soft">
-            {t('ad_desc')}
-            {adsUsed !== null && ` · ${adsUsed}/${profile.economy?.dailyAdWatchLimit ?? 8}`}
+            {t('ad_desc')} · <span className="font-bold text-white">{adsUsed}/{adsLimit}</span>
+          </div>
+          <div className="mt-1 flex items-center gap-2.5">
+            {adGiftCoins > 0 && <Reward kind="GIFT" amount={`+${fmt(adGiftCoins)}`} />}
+            {adSpark > 0 && <Reward kind="SPARK" amount={`+${fmt(adSpark)}`} />}
           </div>
         </div>
-        <button type="button" disabled={adBusy} onClick={watchAd} className="btn btn-gold px-3.5 py-2.5 text-xs">
-          {t('watch')}
+        <button type="button" disabled={adBusy || adsExhausted} onClick={watchAd} className="btn btn-gold px-3.5 py-2.5 text-xs">
+          {adsExhausted ? <Check className="h-4 w-4" /> : t('watch')}
         </button>
       </div>
 
       {GROUPS.map((g) => {
-        const list = missions.filter((m) => m.type === g.type);
+        const list = sortMissions(missions.filter((m) => m.type === g.type));
         if (!list.length) return null;
         return (
           <section key={g.type} className="space-y-2">
@@ -160,11 +275,24 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
               {list.map((m) => {
                 const key = missionKey(m);
                 const auto = m.verificationMethod === 'AUTOMATIC_GAME_STATE';
+                const webhookOnly = m.verificationMethod === 'SIGNED_WEBHOOK_CONVERSION';
                 const url: string | undefined = m.verificationConfig?.url;
                 const pct = m.target ? Math.min(100, (m.progress / m.target) * 100) : 0;
+                const targetTab = missionTargetTab(m);
+                const canCheckExternal = !url || !!openedIds[m.id];
+
                 return (
-                  <div key={m.id} className={`flex items-center gap-3 p-3.5 ${m.completed ? 'opacity-50' : ''}`}>
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-white/[0.07] text-gold-light ring-1 ring-white/[0.08]">
+                  <div
+                    key={m.id}
+                    className={`flex items-center gap-3 p-3.5 ${m.completed ? 'opacity-50' : m.readyToClaim ? 'bg-gold/[0.06]' : ''}`}
+                  >
+                    <div
+                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ring-1 ${
+                        m.readyToClaim
+                          ? 'bg-gold/20 text-gold-light ring-gold/40'
+                          : 'bg-white/[0.07] text-gold-light ring-white/[0.08]'
+                      }`}
+                    >
                       {(() => {
                         const Icon = MISSION_ICON[key] ?? Sparkles;
                         return <Icon className="h-5 w-5" aria-hidden="true" />;
@@ -185,28 +313,60 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
                           </span>
                         </div>
                       )}
+                      {webhookOnly && !m.completed && (
+                        <div className="mt-1 text-[11px] font-medium text-ink-faint">{t('tasks_auto_partner')}</div>
+                      )}
                     </div>
                     {m.completed ? (
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gold/20 text-gold-light">
                         <Check className="h-4 w-4" strokeWidth={2.6} />
                       </span>
                     ) : auto ? (
-                      <button
-                        type="button"
-                        disabled={!m.readyToClaim || busy === m.id}
-                        onClick={() => claim(m)}
-                        className="btn btn-gold px-3.5 py-2 text-xs"
-                      >
-                        {t('claim')}
-                      </button>
+                      m.readyToClaim ? (
+                        <button
+                          type="button"
+                          disabled={busy === m.id}
+                          onClick={() => claim(m)}
+                          className="btn btn-gold px-3.5 py-2 text-xs"
+                        >
+                          {t('claim')}
+                        </button>
+                      ) : targetTab ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            haptic('light');
+                            goTo(targetTab);
+                          }}
+                          className="btn btn-white shrink-0 px-3 py-2 text-xs"
+                        >
+                          {t('tasks_go')} <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <button type="button" disabled className="btn btn-white px-3 py-2 text-xs">
+                          {Math.min(m.progress, m.target)}/{m.target}
+                        </button>
+                      )
+                    ) : webhookOnly ? (
+                      url ? (
+                        <button type="button" onClick={() => openLink(m.id, url)} className="btn btn-gold shrink-0 px-3 py-2 text-xs">
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> {t('open')}
+                        </button>
+                      ) : null
                     ) : (
                       <div className="flex flex-col gap-1.5">
                         {url && (
-                          <button type="button" onClick={() => openLink(url)} className="btn btn-white px-3 py-1.5 text-xs">
+                          <button type="button" onClick={() => openLink(m.id, url)} className="btn btn-white px-3 py-1.5 text-xs">
                             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" /> {t('open')}
                           </button>
                         )}
-                        <button type="button" disabled={busy === m.id} onClick={() => claim(m)} className="btn btn-gold px-3 py-1.5 text-xs">
+                        <button
+                          type="button"
+                          disabled={busy === m.id || !canCheckExternal}
+                          onClick={() => claim(m)}
+                          className="btn btn-gold px-3 py-1.5 text-xs"
+                          title={!canCheckExternal ? t('tasks_open_first') : undefined}
+                        >
                           {t('check')}
                         </button>
                       </div>
@@ -223,6 +383,8 @@ const Missions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) 
 };
 
 const ACH_ICON: Record<string, React.ElementType> = {
+  taps: Hand,
+  boosts: Rocket,
   expeditions: Compass,
   care: Heart,
   battles_won: Trophy,
@@ -231,18 +393,33 @@ const ACH_ICON: Record<string, React.ElementType> = {
   evolution: Sparkles,
 };
 
-const Achievements: React.FC<ViewProps> = ({ onRefresh, t, notify, fail }) => {
+const Achievements: React.FC<ViewProps & { achQuery: any }> = ({ onRefresh, t, notify, fail, achQuery }) => {
   const [busy, setBusy] = useState<string | null>(null);
-  const q = useQuery({ queryKey: ['achievements'], queryFn: () => apiRequest<any>('/v1/achievements') });
-  const list: any[] = Array.isArray(q.data) ? q.data : q.data?.achievements ?? [];
+  const rawList: any[] = Array.isArray(achQuery.data) ? achQuery.data : achQuery.data?.achievements ?? [];
+
+  const list = useMemo(
+    () =>
+      [...rawList].sort((a, b) => {
+        const rank = (x: any) => (x.unlocked && !x.claimed ? 0 : !x.claimed ? 1 : 2);
+        const diff = rank(a) - rank(b);
+        if (diff !== 0) return diff;
+        return b.progress / Math.max(1, b.targetValue) - a.progress / Math.max(1, a.targetValue);
+      }),
+    [rawList],
+  );
+
+  const tr = (key: string, fallback: string) => {
+    const v = t(key);
+    return v === key ? fallback : v;
+  };
 
   const claim = async (a: any) => {
     setBusy(a.id);
     try {
       await apiRequest(`/v1/achievements/${a.id}/claim`, { method: 'POST' });
       haptic('success');
-      notify(`🏆 ${a.title}`);
-      q.refetch();
+      notify(`🏆 ${tr(`ach.${a.code}.title`, a.title)}`);
+      achQuery.refetch();
       onRefresh();
     } catch (err) {
       fail(err);
@@ -251,12 +428,15 @@ const Achievements: React.FC<ViewProps> = ({ onRefresh, t, notify, fail }) => {
     }
   };
 
-  if (q.isLoading) return <EmptyState emoji="⏳" text={t('loading')} />;
+  if (achQuery.isLoading) return <EmptyState emoji="⏳" text={t('loading')} />;
 
   return (
     <div className="card divide-y divide-white/[0.07] overflow-hidden">
       {list.map((a) => (
-        <div key={a.id} className={`flex items-center gap-3 p-3.5 ${a.claimed ? 'opacity-50' : ''}`}>
+        <div
+          key={a.id}
+          className={`flex items-center gap-3 p-3.5 ${a.claimed ? 'opacity-50' : a.unlocked ? 'bg-gold/[0.06]' : ''}`}
+        >
           <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${a.unlocked ? 'bg-gold/15 text-gold-light ring-1 ring-gold/30' : 'bg-white/[0.06] text-ink-faint'}`}>
             {(() => {
               const Icon = ACH_ICON[a.metric] ?? Award;
@@ -264,8 +444,8 @@ const Achievements: React.FC<ViewProps> = ({ onRefresh, t, notify, fail }) => {
             })()}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-[14px] font-bold leading-tight text-white">{a.title}</div>
-            <div className="mt-0.5 text-xs font-medium text-ink-soft">{a.description}</div>
+            <div className="text-[14px] font-bold leading-tight text-white">{tr(`ach.${a.code}.title`, a.title)}</div>
+            <div className="mt-0.5 text-xs font-medium text-ink-soft">{tr(`ach.${a.code}.desc`, a.description)}</div>
             <div className="mt-1.5 flex items-center gap-2">
               <ProgressBar value={(a.progress / a.targetValue) * 100} height={6} className="flex-1" />
               <span className="num text-[11px] text-ink-soft">
@@ -289,10 +469,9 @@ const Achievements: React.FC<ViewProps> = ({ onRefresh, t, notify, fail }) => {
   );
 };
 
-const Friends: React.FC<ViewProps> = ({ onRefresh, t, notify, fail }) => {
+const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, notify, fail, missionsQuery }) => {
   const [busy, setBusy] = useState<string | null>(null);
   const q = useQuery({ queryKey: ['referrals'], queryFn: () => apiRequest<any>('/v1/referrals') });
-  const missionsQuery = useQuery({ queryKey: ['missions'], queryFn: () => apiRequest<any>('/v1/missions') });
   const r = q.data;
   if (!r) return <EmptyState emoji="⏳" text={t('loading')} />;
 
@@ -382,7 +561,7 @@ const Friends: React.FC<ViewProps> = ({ onRefresh, t, notify, fail }) => {
             {referralMissions.map((m) => {
               const pct = m.target ? Math.min(100, (m.progress / m.target) * 100) : 0;
               return (
-                <div key={m.id} className={`flex items-center gap-3 p-3.5 ${m.completed ? 'opacity-50' : ''}`}>
+                <div key={m.id} className={`flex items-center gap-3 p-3.5 ${m.completed ? 'opacity-50' : m.readyToClaim ? 'bg-gold/[0.06]' : ''}`}>
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gold/15 text-gold-light ring-1 ring-gold/30">
                     <GiftCoinIcon size={20} />
                   </div>

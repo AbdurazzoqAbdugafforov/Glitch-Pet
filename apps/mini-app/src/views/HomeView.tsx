@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Award, Check, ChevronRight, Compass, Lock, Zap } from 'lucide-react';
+import { Award, BatteryCharging, Bot, Check, ChevronRight, Compass, Flame, Gauge, Hand, Lock, Rocket, Zap } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { EggArt } from '../components/EggArt';
 import { ExpeditionResult } from '../components/ExpeditionResult';
@@ -36,10 +36,12 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
   const [floaters, setFloaters] = useState<Floater[]>([]);
   const [result, setResult] = useState<any>(null);
   const [leaguesOpen, setLeaguesOpen] = useState(false);
+  const [boostsOpen, setBoostsOpen] = useState(false);
   const [pendingTaps, setPendingTaps] = useState(0);
+  const [inFlightTaps, setInFlightTaps] = useState(0);
   const pendingTapsRef = useRef(0);
   const flushTimerRef = useRef<number | null>(null);
-  const flushingRef = useRef(false);
+  const flushPromiseRef = useRef<Promise<void> | null>(null);
   const petIdRef = useRef<string | undefined>(pet?.id);
   const now = useNow(1000) + (profile.clockSkewMs ?? 0);
 
@@ -56,35 +58,45 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
       window.clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
-    if (flushingRef.current) return;
+    if (flushPromiseRef.current) {
+      await flushPromiseRef.current;
+      return;
+    }
     const count = pendingTapsRef.current;
     const targetPetId = petIdRef.current;
     if (count <= 0 || !targetPetId) return;
 
-    flushingRef.current = true;
     const batch = Math.min(50, count);
     pendingTapsRef.current -= batch;
-    try {
-      const res = await apiRequest(`/v1/pets/${targetPetId}/tap`, {
-        method: 'POST',
-        body: JSON.stringify({ taps: batch }),
-      });
-      if (res?.leveledUp) {
-        notify(`${res.pet.nickname}: ${t('lvl')} ${res.pet.level}!`);
+    setPendingTaps(pendingTapsRef.current);
+    setInFlightTaps((n) => n + batch);
+
+    const run = (async () => {
+      try {
+        const res = await apiRequest(`/v1/pets/${targetPetId}/tap`, {
+          method: 'POST',
+          body: JSON.stringify({ taps: batch }),
+        });
+        if (res?.leveledUp) {
+          notify(`${res.pet.nickname}: ${t('lvl')} ${res.pet.level}!`);
+        }
+        onRefresh();
+      } catch (err) {
+        pendingTapsRef.current = 0;
+        setPendingTaps(0);
+        fail(err);
+        onRefresh();
+      } finally {
+        setInFlightTaps((n) => Math.max(0, n - batch));
+        flushPromiseRef.current = null;
+        if (pendingTapsRef.current > 0) {
+          flushTimerRef.current = window.setTimeout(() => void flushTaps(), 200);
+        }
       }
-      setPendingTaps(pendingTapsRef.current);
-      onRefresh();
-    } catch (err) {
-      pendingTapsRef.current = 0;
-      setPendingTaps(0);
-      fail(err);
-      onRefresh();
-    } finally {
-      flushingRef.current = false;
-      if (pendingTapsRef.current > 0) {
-        flushTimerRef.current = window.setTimeout(() => void flushTaps(), 200);
-      }
-    }
+    })();
+
+    flushPromiseRef.current = run;
+    await run;
   }, [fail, notify, onRefresh, t]);
 
   useEffect(() => {
@@ -94,16 +106,26 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
     };
   }, [flushTaps]);
 
-  const needs = useMemo(() => (pet ? projectNeeds(pet, now) : { hunger: 100, joy: 100, energy: 0 }), [pet, now]);
+  const needs = useMemo(() => (pet ? projectNeeds(pet, now) : { hunger: 100, joy: 100, energy: 0, maxEnergy: 100 }), [pet, now]);
   if (!pet) return null;
 
+  const boosts = profile.boosts;
   const league = getLeague(pet.level);
   const nextLeague = getNextLeague(pet.level);
-  const tapPower = pet.tapPower ?? league.tapPower;
+  const maxEnergy = pet.maxEnergy ?? boosts?.energyLimit?.maxEnergy ?? 100;
+  const turboUntilMs = boosts?.daily?.turboUntilMs ?? 0;
+  const turboLeftSec = Math.max(0, Math.ceil((turboUntilMs - now) / 1000));
+  const turboActive = turboLeftSec > 0;
+  const turboMult = boosts?.daily?.turboMultiplier ?? 3;
+  const baseTapPower = pet.tapPower ?? league.tapPower;
+  const effectiveTapPower = turboActive ? baseTapPower * turboMult : baseTapPower;
 
-  const liveEnergy = Math.max(0, needs.energy - pendingTaps);
-  const liveSpark = (profile.wallets?.SPARK ?? 0) + pendingTaps * tapPower;
-  const liveXp = pet.xp + pendingTaps;
+  const queuedTaps = pendingTaps + inFlightTaps;
+  const liveEnergy = turboActive ? needs.energy : Math.max(0, needs.energy - queuedTaps);
+  const energyPct = Math.min(100, Math.max(0, (liveEnergy / Math.max(1, maxEnergy)) * 100));
+  const liveSpark = (profile.wallets?.SPARK ?? 0) + queuedTaps * effectiveTapPower;
+  const liveXp = pet.xp + queuedTaps;
+  const autoTapPending = boosts?.autoTap?.pendingSpark ?? 0;
 
   const exp = pet.expedition;
   const awayLeft = exp ? Math.max(0, Math.ceil((exp.endsAtMs - now) / 1000)) : 0;
@@ -134,7 +156,7 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
 
   const tapCoin = (e?: React.PointerEvent<HTMLDivElement>) => {
     if (isAway) return;
-    if (Math.floor(liveEnergy) < 1) {
+    if (!turboActive && Math.floor(liveEnergy) < 1) {
       haptic('error');
       notify(t('arena_tired'), 'error');
       return;
@@ -147,7 +169,7 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
       x = Math.min(82, Math.max(18, ((e.clientX - rect.left) / rect.width) * 100));
       y = Math.min(68, Math.max(18, ((e.clientY - rect.top) / rect.height) * 100));
     }
-    float(`+${tapPower}`, x, y);
+    float(turboActive ? `+${effectiveTapPower} 🔥` : `+${effectiveTapPower}`, x, y);
 
     pendingTapsRef.current += 1;
     setPendingTaps(pendingTapsRef.current);
@@ -222,17 +244,22 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
             {t('lvl')} {pet.level}
           </span>
           <span className="h-1 w-1 rounded-full bg-white/25" />
-          <span className="num text-[13px] text-gold-light">
-            +{tapPower} {t('per_tap')}
+          <span className={`num text-[13px] ${turboActive ? 'text-candy-orange' : 'text-gold-light'}`}>
+            +{effectiveTapPower} {t('per_tap')}
           </span>
+          {turboActive && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-candy-orange/20 px-2 py-0.5 text-[11px] font-black text-candy-orange ring-1 ring-candy-orange/40">
+              <Flame className="h-3 w-3" aria-hidden="true" /> {t('boost_turbo_active')} · {turboLeftSec}{t('unit_s')}
+            </span>
+          )}
         </div>
 
         {/* 3D Notcoin Gold Medallion */}
         <div className="relative mt-6">
           <Reactor
             size={292}
-            charge={isAway ? progress : liveEnergy}
-            tone={liveEnergy < 1 && !isAway ? 'red' : 'gold'}
+            charge={isAway ? progress : energyPct}
+            tone={liveEnergy < 1 && !turboActive && !isAway ? 'red' : 'gold'}
             interactive={!isAway}
             onTap={!isAway ? tapCoin : undefined}
           >
@@ -285,22 +312,63 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
           </div>
         )}
 
-        {/* Notcoin Signature Energy & XP Bar */}
-        <div className="mt-6 w-full space-y-2">
-          <div className="flex items-end justify-between px-0.5">
+        {/* Notcoin Signature Energy, Boost Button & XP Bar */}
+        <div className="mt-6 w-full space-y-2.5">
+          <div className="flex items-center justify-between gap-2 px-0.5">
             <div className="flex items-center gap-1.5">
-              <Zap className={`h-5 w-5 ${liveEnergy < 15 ? 'fill-candy-red text-candy-red' : 'fill-gold text-gold'}`} aria-hidden="true" />
+              <Zap className={`h-5 w-5 ${energyPct < 15 && !turboActive ? 'fill-candy-red text-candy-red' : 'fill-gold text-gold'}`} aria-hidden="true" />
               <span className="num text-[18px] leading-none text-white">{Math.round(liveEnergy)}</span>
-              <span className="text-xs font-semibold text-ink-soft">/ 100</span>
+              <span className="text-xs font-semibold text-ink-soft">/ {maxEnergy}</span>
             </div>
-            <div className="text-xs font-semibold tabular-nums text-ink-soft">
-              XP <span className="font-bold text-white">{Math.min(liveXp, pet.xpRequired)}</span> / {pet.xpRequired}
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                haptic('light');
+                setBoostsOpen(true);
+              }}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-gold/40 bg-gold/15 px-3.5 py-1.5 text-xs font-extrabold text-gold-light backdrop-blur-md transition active:scale-95"
+            >
+              <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+              {t('boosts_btn')}
+            </button>
           </div>
-          <ProgressBar value={liveEnergy} color={liveEnergy < 15 ? '#FF453A' : undefined} height={8} />
+          <ProgressBar value={energyPct} color={energyPct < 15 && !turboActive ? '#FF453A' : undefined} height={8} />
+          <div className="flex items-center justify-between px-0.5 text-[11px] font-semibold tabular-nums text-ink-soft">
+            <span>
+              XP <span className="font-bold text-white">{Math.min(liveXp, pet.xpRequired)}</span> / {pet.xpRequired}
+            </span>
+            <span>+{Math.round(pet.energyRegenPerHour ?? 6)}{t('boost_per_hour')}</span>
+          </div>
           <ProgressBar value={(liveXp / Math.max(1, pet.xpRequired)) * 100} color="rgba(255,255,255,0.45)" height={3} />
         </div>
       </section>
+
+      {/* Auto-Tap Bot Claim Banner */}
+      {autoTapPending >= 1 && (
+        <div className="card flex items-center gap-3 border-gold/30 bg-gold/[0.08] p-3.5">
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gold/20 text-gold-light ring-1 ring-gold/35">
+            <Bot className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-bold leading-tight text-white">{t('boost_autotap_ready')}</div>
+            <div className="mt-0.5 flex items-center gap-1 text-xs font-bold text-gold-light">
+              <SparkIcon size={13} /> +{fmt(autoTapPending)} SPARK
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() =>
+              act('autotap', '/v1/boosts/autotap/claim', undefined, (res) =>
+                notify(`+${fmt(res.sparkEarned)} SPARK`),
+              )
+            }
+            className="btn btn-gold px-4 py-2 text-xs"
+          >
+            {t('collect')}
+          </button>
+        </div>
+      )}
 
       {/* Explore banner */}
       {!exp && (
@@ -447,6 +515,176 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
             })}
           </div>
         </div>
+      </Sheet>
+
+      {/* Boosts & Upgrades Sheet (Kuchaytirish) */}
+      <Sheet open={boostsOpen} onClose={() => setBoostsOpen(false)} title={t('boosts_title')}>
+        {boosts && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between rounded-2xl border border-gold/25 bg-gold/[0.06] px-4 py-3">
+              <span className="text-xs font-bold uppercase tracking-wide text-ink-soft">SPARK</span>
+              <span className="num flex items-center gap-1.5 text-lg text-white">
+                <SparkIcon size={20} /> {fmt(liveSpark)}
+              </span>
+            </div>
+
+            {/* Free Daily Boosters */}
+            <div className="space-y-2">
+              <h3 className="px-1 font-display text-sm font-extrabold tracking-tight text-white">
+                {t('boosts_free_daily')}
+              </h3>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={!!busy || boosts.daily.fullEnergyRemaining <= 0 || Math.round(liveEnergy) >= maxEnergy}
+                  onClick={() =>
+                    act(
+                      'daily:fullEnergy',
+                      '/v1/boosts/daily',
+                      { booster: 'fullEnergy', petId: pet.id },
+                      () => {
+                        notify(t('boost_activated'));
+                        setBoostsOpen(false);
+                      },
+                    )
+                  }
+                  className="card flex cursor-pointer flex-col items-start gap-1.5 p-3.5 text-left transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gold/20 text-gold-light">
+                      <Zap className="h-5 w-5 fill-current" aria-hidden="true" />
+                    </span>
+                    <span className="chip bg-white/[0.08] text-[11px] text-white">
+                      {boosts.daily.fullEnergyRemaining}/{boosts.daily.fullEnergyLimit}
+                    </span>
+                  </div>
+                  <div className="text-[14px] font-bold leading-tight text-white">{t('boost_full_energy')}</div>
+                  <div className="text-[11px] font-medium leading-snug text-ink-soft">{t('boost_full_energy_desc')}</div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!!busy || boosts.daily.turboRemaining <= 0 || turboActive}
+                  onClick={() =>
+                    act(
+                      'daily:turbo',
+                      '/v1/boosts/daily',
+                      { booster: 'turbo', petId: pet.id },
+                      () => {
+                        notify(`${t('boost_turbo_active')}!`);
+                        setBoostsOpen(false);
+                      },
+                    )
+                  }
+                  className="card flex cursor-pointer flex-col items-start gap-1.5 p-3.5 text-left transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-candy-orange/20 text-candy-orange">
+                      <Flame className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <span className="chip bg-white/[0.08] text-[11px] text-white">
+                      {boosts.daily.turboRemaining}/{boosts.daily.turboLimit}
+                    </span>
+                  </div>
+                  <div className="text-[14px] font-bold leading-tight text-white">{t('boost_turbo')}</div>
+                  <div className="text-[11px] font-medium leading-snug text-ink-soft">{t('boost_turbo_desc')}</div>
+                </button>
+              </div>
+            </div>
+
+            {/* Permanent Upgrades */}
+            <div className="space-y-2">
+              <h3 className="px-1 font-display text-sm font-extrabold tracking-tight text-white">
+                {t('boosts_upgrades')}
+              </h3>
+              <div className="card divide-y divide-white/[0.07] overflow-hidden">
+                {[
+                  {
+                    key: 'multitap',
+                    icon: Hand,
+                    title: t('boost_multitap'),
+                    desc: t('boost_multitap_desc'),
+                    level: boosts.multitap.level,
+                    maxLevel: boosts.multitap.maxLevel,
+                    stat: `+${baseTapPower} ${t('per_tap')}`,
+                    nextCost: boosts.multitap.nextCost,
+                  },
+                  {
+                    key: 'energyLimit',
+                    icon: BatteryCharging,
+                    title: t('boost_energy_limit'),
+                    desc: t('boost_energy_limit_desc'),
+                    level: boosts.energyLimit.level,
+                    maxLevel: boosts.energyLimit.maxLevel,
+                    stat: `${boosts.energyLimit.maxEnergy} ${t('boost_energy_unit')}`,
+                    nextCost: boosts.energyLimit.nextCost,
+                  },
+                  {
+                    key: 'rechargeSpeed',
+                    icon: Gauge,
+                    title: t('boost_recharge_speed'),
+                    desc: t('boost_recharge_speed_desc'),
+                    level: boosts.rechargeSpeed.level,
+                    maxLevel: boosts.rechargeSpeed.maxLevel,
+                    stat: `+${boosts.rechargeSpeed.regenPerHour}${t('boost_per_hour')}`,
+                    nextCost: boosts.rechargeSpeed.nextCost,
+                  },
+                  {
+                    key: 'autoTap',
+                    icon: Bot,
+                    title: t('boost_auto_tap'),
+                    desc: t('boost_auto_tap_desc'),
+                    level: boosts.autoTap.level,
+                    maxLevel: boosts.autoTap.maxLevel,
+                    stat:
+                      boosts.autoTap.level > 0
+                        ? `${fmt(boosts.autoTap.ratePerHour)} SPARK${t('boost_per_hour')}`
+                        : `0 SPARK${t('boost_per_hour')}`,
+                    nextCost: boosts.autoTap.nextCost,
+                  },
+                ].map((item) => {
+                  const isMax = item.nextCost === null;
+                  const canAfford = !isMax && liveSpark >= item.nextCost;
+                  return (
+                    <div key={item.key} className="flex items-center gap-3 p-3.5">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gold/15 text-gold-light ring-1 ring-gold/25">
+                        <item.icon className="h-5 w-5" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[14px] font-bold leading-tight text-white">{item.title}</span>
+                          <span className="chip bg-white/[0.08] px-1.5 py-0.5 text-[10px] text-ink-soft">
+                            {t('lvl')} {item.level}/{item.maxLevel}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] font-medium leading-snug text-ink-soft">{item.desc}</div>
+                        <div className="mt-1 text-[11px] font-bold text-gold-light">{item.stat}</div>
+                      </div>
+                      {isMax ? (
+                        <span className="chip bg-gold/20 px-3 py-1.5 text-xs font-extrabold text-gold-light">
+                          {t('boost_max')}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!!busy || !canAfford}
+                          onClick={() =>
+                            act('boost:' + item.key, '/v1/boosts/upgrade', { boost: item.key }, () =>
+                              notify(`${item.title} — ${t('boost_upgraded')}`),
+                            )
+                          }
+                          className="btn btn-gold shrink-0 px-3 py-2 text-xs"
+                        >
+                          <SparkIcon size={13} /> {fmt(item.nextCost)}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </Sheet>
 
       <ExpeditionResult result={result} onClose={() => setResult(null)} t={t} />

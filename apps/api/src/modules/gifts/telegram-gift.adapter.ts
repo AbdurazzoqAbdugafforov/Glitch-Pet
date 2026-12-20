@@ -1,4 +1,37 @@
 import { Injectable, Logger } from '@nestjs/common';
+import zlib from 'node:zlib';
+
+export interface TelegramStickerMeta {
+  file_id: string;
+  file_unique_id: string;
+  type?: string;
+  width: number;
+  height: number;
+  is_animated: boolean;
+  is_video: boolean;
+  emoji?: string;
+  thumbnail?: {
+    file_id: string;
+    file_unique_id: string;
+    width: number;
+    height: number;
+  };
+}
+
+export interface TelegramGiftMeta {
+  id: string;
+  sticker: TelegramStickerMeta;
+  star_count: number;
+  upgrade_star_count?: number;
+  total_count?: number;
+  remaining_count?: number;
+}
+
+export interface ProxiedStickerFile {
+  buffer: Buffer;
+  contentType: string;
+  format: 'tgs' | 'webm' | 'webp';
+}
 
 export interface TelegramInvoiceRequest {
   title: string;
@@ -27,7 +60,8 @@ export interface IGiftProviderAdapter {
   createStarsInvoiceLink(req: TelegramInvoiceRequest): Promise<{ invoiceUrl: string; isSandbox: boolean }>;
   sendGift(req: GiftDeliveryRequest): Promise<GiftDeliveryResult>;
   refundStarPayment(telegramUserId: string, telegramPaymentChargeId: string): Promise<{ ok: boolean; error?: string }>;
-  getAvailableGifts(): Promise<{ ok: boolean; gifts: unknown[] }>;
+  getAvailableGifts(): Promise<{ ok: boolean; gifts: TelegramGiftMeta[] }>;
+  downloadGiftStickerFile(fileId: string): Promise<ProxiedStickerFile | null>;
   verifyChannelMembership(telegramUserId: string, chatId: string): Promise<boolean>;
 }
 
@@ -44,11 +78,25 @@ export interface IGiftProviderAdapter {
 @Injectable()
 export class TelegramGiftAdapter implements IGiftProviderAdapter {
   private readonly logger = new Logger(TelegramGiftAdapter.name);
+  private giftsCache: { fetchedAtMs: number; gifts: TelegramGiftMeta[] } | null = null;
+  private allowedStickerFileIds = new Set<string>();
+  private stickerFileCache = new Map<string, { fetchedAtMs: number; file: ProxiedStickerFile }>();
+  private static readonly GIFTS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+  private static readonly FILE_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+  private static readonly MAX_CACHED_FILES = 128;
+
+  public hasRealBotToken(): boolean {
+    const token = process.env.TELEGRAM_BOT_TOKEN || '';
+    return (
+      token.length > 10 &&
+      token.includes(':') &&
+      !token.includes('REPLACE_WITH_REAL_BOT_TOKEN') &&
+      !token.includes('TEST_BOT_TOKEN')
+    );
+  }
 
   public get mode(): 'telegram' | 'sandbox' {
-    const token = process.env.TELEGRAM_BOT_TOKEN || '';
-    const isPlaceholder = !token || token.includes('REPLACE_WITH_REAL_BOT_TOKEN');
-    if (process.env.GIFT_PROVIDER_MODE === 'telegram' && !isPlaceholder) {
+    if (process.env.GIFT_PROVIDER_MODE === 'telegram' && this.hasRealBotToken()) {
       return 'telegram';
     }
     return 'sandbox';
@@ -56,15 +104,21 @@ export class TelegramGiftAdapter implements IGiftProviderAdapter {
 
   private async callTelegramApi<T = any>(method: string, body: Record<string, unknown>): Promise<{ ok: boolean; result?: T; description?: string; error_code?: number }> {
     const token = process.env.TELEGRAM_BOT_TOKEN;
-    if (!token || token.includes('REPLACE_WITH_REAL_BOT_TOKEN')) {
+    if (!token || !this.hasRealBotToken()) {
       return { ok: false, description: 'TELEGRAM_BOT_TOKEN_NOT_CONFIGURED' };
     }
-    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    return (await res.json()) as any;
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
+      });
+      return (await res.json()) as any;
+    } catch (err: any) {
+      this.logger.warn(`Telegram Bot API ${method} failed: ${err?.message ?? 'network error'}`);
+      return { ok: false, description: 'TELEGRAM_NETWORK_ERROR' };
+    }
   }
 
   public async createStarsInvoiceLink(req: TelegramInvoiceRequest): Promise<{ invoiceUrl: string; isSandbox: boolean }> {
@@ -100,12 +154,108 @@ export class TelegramGiftAdapter implements IGiftProviderAdapter {
     });
   }
 
-  public async getAvailableGifts(): Promise<{ ok: boolean; gifts: unknown[] }> {
-    if (this.mode === 'sandbox') {
-      return { ok: true, gifts: [] };
+  /**
+   * Fetches official Telegram Gifts via Bot API `getAvailableGifts` (read-only metadata).
+   * Cached in memory for 10 minutes and populates the strict sticker file_id allowlist.
+   */
+  public async getAvailableGifts(forceRefresh = false): Promise<{ ok: boolean; gifts: TelegramGiftMeta[] }> {
+    if (!this.hasRealBotToken()) {
+      return { ok: false, gifts: [] };
     }
-    const res = await this.callTelegramApi<{ gifts: unknown[] }>('getAvailableGifts', {});
-    return { ok: res.ok, gifts: res.result?.gifts ?? [] };
+    const now = Date.now();
+    if (
+      !forceRefresh &&
+      this.giftsCache &&
+      now - this.giftsCache.fetchedAtMs < TelegramGiftAdapter.GIFTS_CACHE_TTL_MS
+    ) {
+      return { ok: true, gifts: this.giftsCache.gifts };
+    }
+
+    const res = await this.callTelegramApi<{ gifts: TelegramGiftMeta[] }>('getAvailableGifts', {});
+    if (!res.ok || !Array.isArray(res.result?.gifts)) {
+      if (this.giftsCache) {
+        return { ok: true, gifts: this.giftsCache.gifts };
+      }
+      return { ok: false, gifts: [] };
+    }
+
+    const gifts = res.result.gifts.filter((g) => g && g.id && g.sticker?.file_id);
+    this.giftsCache = { fetchedAtMs: now, gifts };
+    for (const g of gifts) {
+      this.allowedStickerFileIds.add(g.sticker.file_id);
+      if (g.sticker.thumbnail?.file_id) {
+        this.allowedStickerFileIds.add(g.sticker.thumbnail.file_id);
+      }
+    }
+    return { ok: true, gifts };
+  }
+
+  /**
+   * Securely downloads an allowlisted Telegram Gift sticker file on the backend
+   * without exposing the Bot Token. Automatically gunzips `.tgs` to Lottie JSON.
+   */
+  public async downloadGiftStickerFile(fileId: string): Promise<ProxiedStickerFile | null> {
+    if (!this.hasRealBotToken() || !fileId || fileId.length > 256) {
+      return null;
+    }
+
+    if (!this.allowedStickerFileIds.has(fileId)) {
+      await this.getAvailableGifts();
+      if (!this.allowedStickerFileIds.has(fileId)) {
+        return null;
+      }
+    }
+
+    const now = Date.now();
+    const cached = this.stickerFileCache.get(fileId);
+    if (cached && now - cached.fetchedAtMs < TelegramGiftAdapter.FILE_CACHE_TTL_MS) {
+      return cached.file;
+    }
+
+    const fileRes = await this.callTelegramApi<{ file_path?: string }>('getFile', { file_id: fileId });
+    const filePath = fileRes.result?.file_path;
+    if (!fileRes.ok || !filePath) {
+      return null;
+    }
+
+    const token = process.env.TELEGRAM_BOT_TOKEN!;
+    try {
+      const downloadRes = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`, {
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!downloadRes.ok) return null;
+      const raw = Buffer.from(await downloadRes.arrayBuffer());
+      const lower = filePath.toLowerCase();
+
+      let file: ProxiedStickerFile;
+      const isGzip = raw.length >= 2 && raw[0] === 0x1f && raw[1] === 0x8b;
+      if (lower.endsWith('.tgs') || isGzip) {
+        const jsonBuf = isGzip ? zlib.gunzipSync(raw) : raw;
+        file = {
+          buffer: jsonBuf,
+          contentType: 'application/json; charset=utf-8',
+          format: 'tgs',
+        };
+      } else if (lower.endsWith('.webm')) {
+        file = { buffer: raw, contentType: 'video/webm', format: 'webm' };
+      } else if (lower.endsWith('.png')) {
+        file = { buffer: raw, contentType: 'image/png', format: 'webp' };
+      } else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+        file = { buffer: raw, contentType: 'image/jpeg', format: 'webp' };
+      } else {
+        file = { buffer: raw, contentType: 'image/webp', format: 'webp' };
+      }
+
+      if (this.stickerFileCache.size >= TelegramGiftAdapter.MAX_CACHED_FILES) {
+        const oldestKey = this.stickerFileCache.keys().next().value;
+        if (oldestKey) this.stickerFileCache.delete(oldestKey);
+      }
+      this.stickerFileCache.set(fileId, { fetchedAtMs: now, file });
+      return file;
+    } catch (err: any) {
+      this.logger.warn(`Failed to download Telegram sticker file: ${err?.message ?? 'network error'}`);
+      return null;
+    }
   }
 
   public async sendGift(req: GiftDeliveryRequest): Promise<GiftDeliveryResult> {

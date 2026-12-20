@@ -55,6 +55,9 @@ export class EngagementService {
 
     const metrics: [string, () => number][] = [
       ['minStreak', () => user.loginStreak],
+      ['dailyTaps', () => user.daily.taps ?? 0],
+      ['dailyUpgrades', () => user.daily.upgrades ?? 0],
+      ['dailyBattles', () => user.daily.battles ?? 0],
       ['dailyCare', () => user.daily.careActions],
       ['dailyExpeditions', () => user.daily.expeditions],
       ['dailyEggsHatched', () => user.daily.eggsHatched],
@@ -233,7 +236,7 @@ export class EngagementService {
   // ==========================================================================
 
   public async recordRewardedAdWatch(userId: string, providerId: string, impressionId: string) {
-    return this.store.withLock(`ad:${impressionId}`, async () => {
+    return this.store.withLock(`ad:user:${userId}`, async () => {
       const existing = Array.from(this.store.adEvents.values()).find(
         (e) => e.impressionId === impressionId,
       );
@@ -253,9 +256,8 @@ export class EngagementService {
       }
 
       const rewardSpark = this.store.economy.adRewardSpark ?? 350;
-      const rewardGiftCoins = this.store.economy.adRewardGiftCoins ?? 0;
+      const rewardGiftCoins = this.store.economy.adRewardGiftCoins ?? 5;
       const isSandbox = process.env.SANDBOX_MODE === 'true';
-      const autoVerify = isSandbox || process.env.NODE_ENV !== 'production';
 
       const evt = {
         id: this.store.newId('adv'),
@@ -268,40 +270,40 @@ export class EngagementService {
         rewardGiftCoins,
         estimatedRevenueUsd: 0.014,
         confirmedRevenueUsd: isSandbox ? 0 : 0.012,
-        verificationStatus: autoVerify ? ('VERIFIED' as const) : ('PENDING' as const),
+        verificationStatus: 'VERIFIED' as const,
         createdAt: new Date().toISOString(),
       };
       this.store.adEvents.set(evt.id, evt);
 
-      if (evt.verificationStatus === 'VERIFIED') {
-        if (rewardSpark > 0) {
-          await this.ledger.credit({
-            idempotencyKey: `ad_reward_spark:${impressionId}`,
-            userId,
-            currency: CurrencyCode.SPARK,
-            type: 'AD_REWARD',
-            amount: rewardSpark,
-            source: `ad:${providerId}`,
-            destination: `wallet:${userId}:SPARK`,
-            referenceId: impressionId,
-          });
-        }
-        if (rewardGiftCoins > 0) {
-          await this.ledger.credit({
-            idempotencyKey: `ad_reward_gift:${impressionId}`,
-            userId,
-            currency: CurrencyCode.GIFT_CREDITS,
-            type: 'AD_REWARD',
-            amount: rewardGiftCoins,
-            source: `ad:${providerId}`,
-            destination: `wallet:${userId}:GIFT_CREDITS`,
-            referenceId: impressionId,
-          });
-        }
+      if (rewardSpark > 0) {
+        await this.ledger.credit({
+          idempotencyKey: `ad_reward_spark:${impressionId}`,
+          userId,
+          currency: CurrencyCode.SPARK,
+          type: 'AD_REWARD',
+          amount: rewardSpark,
+          source: `ad:${providerId}`,
+          destination: `wallet:${userId}:SPARK`,
+          referenceId: impressionId,
+        });
+      }
+      if (rewardGiftCoins > 0) {
+        await this.ledger.credit({
+          idempotencyKey: `ad_reward_gift:${impressionId}`,
+          userId,
+          currency: CurrencyCode.GIFT_CREDITS,
+          type: 'AD_REWARD',
+          amount: rewardGiftCoins,
+          source: `ad:${providerId}`,
+          destination: `wallet:${userId}:GIFT_CREDITS`,
+          referenceId: impressionId,
+        });
       }
 
       return {
         adEvent: evt,
+        rewardSpark,
+        rewardGiftCoins,
         dailyAdsUsed: todayCount + 1,
         dailyAdLimit: this.store.economy.dailyAdWatchLimit,
         idempotentReplay: false,
@@ -316,15 +318,28 @@ export class EngagementService {
 
   public getReferralOverview(userId: string) {
     const user = this.store.users.get(userId)!;
-    const refs = Array.from(this.store.referrals.values()).filter(
-      (r) => r.referrerId === userId,
-    );
+    const minActiveDaysForGift = 7;
+    const refs = Array.from(this.store.referrals.values())
+      .filter((r) => r.referrerId === userId)
+      .map((r) => {
+        const referee = this.store.users.get(r.refereeId);
+        const activeDays = referee
+          ? Math.max(referee.activeDays ?? 1, referee.loginStreak ?? 1)
+          : (r.activeDays ?? minActiveDaysForGift);
+        return {
+          ...r,
+          activeDays,
+          isGiftEligible: r.isQualified && activeDays >= minActiveDaysForGift,
+        };
+      });
     const botUsername = process.env.TELEGRAM_BOT_USERNAME || 'GlitchPetBot';
     return {
       referralCode: user.referralCode,
       deepLink: `https://t.me/${botUsername}?start=ref_${user.referralCode}`,
       totalInvited: refs.length,
       qualifiedCount: refs.filter((r) => r.isQualified).length,
+      giftEligibleFriendsCount: refs.filter((r) => r.isGiftEligible).length,
+      minActiveDaysForGift,
       totalSparkEarned: refs.reduce((sum, r) => sum + r.rewardSparkPaid, 0),
       totalDnaEarned: refs.reduce((sum, r) => sum + r.rewardDnaPaid, 0),
       qualifyingExpeditionsRequired: this.store.economy.referralQualifyingExpeditions,
@@ -373,7 +388,7 @@ export class EngagementService {
       pet.sleeping = false;
       pet.energy -= tierConfig.energyCost;
       // Happy pets fight better: 0.9x (miserable) … 1.1x (ecstatic)
-      const moodPower = 0.9 + calculateMood(pet) / 500;
+      const moodPower = 0.9 + this.game.getMood(pet, nowMs) / 500;
 
       const candidates = Array.from(this.store.pets.values()).filter((p) => p.userId !== userId);
       candidates.sort((a, b) => Math.abs(a.power - pet.power) - Math.abs(b.power - pet.power));

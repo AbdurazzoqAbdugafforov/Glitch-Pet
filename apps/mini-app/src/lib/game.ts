@@ -7,6 +7,9 @@ export interface NeedsSnapshot {
   hunger: number;
   joy: number;
   energy: number;
+  maxEnergy?: number;
+  energyRegenPerHour?: number;
+  sleepEnergyRegenPerHour?: number;
   needsUpdatedMs: number;
   sleeping: boolean;
   awayUntilMs: number;
@@ -36,14 +39,20 @@ export function projectNeeds(s: NeedsSnapshot, nowMs: number, r: NeedRates = DEF
   const joyRate = s.sleeping ? 0 : r.joyDecayPerHour;
   const calmH = Math.min(elapsedH, hungerRate > 0 ? Math.max(0, (s.hunger - HUNGRY) / hungerRate) : Infinity);
   const joy = clamp(s.joy - joyRate * calmH - joyRate * 2 * (elapsedH - calmH));
+  const maxEnergy = Math.max(100, s.maxEnergy ?? 100);
+  const regenRate = s.sleeping
+    ? (s.sleepEnergyRegenPerHour ?? r.sleepEnergyRegenPerHour)
+    : (s.energyRegenPerHour ?? r.energyRegenPerHour);
   const regenFrom = Math.max(s.needsUpdatedMs, s.awayUntilMs || 0);
   const regenH = Math.max(0, nowMs - regenFrom) / 3_600_000;
-  const energy = clamp(s.energy + (s.sleeping ? r.sleepEnergyRegenPerHour : r.energyRegenPerHour) * regenH);
-  return { hunger, joy, energy };
+  const energy = Math.min(maxEnergy, Math.max(0, s.energy + regenRate * regenH));
+  return { hunger, joy, energy, maxEnergy };
 }
 
-export function moodOf(n: { hunger: number; joy: number; energy: number }) {
-  return Math.round(n.hunger * 0.4 + n.joy * 0.35 + n.energy * 0.25);
+export function moodOf(n: { hunger: number; joy: number; energy: number; maxEnergy?: number }) {
+  const maxE = Math.max(1, n.maxEnergy ?? 100);
+  const energyPct = Math.min(100, Math.max(0, (n.energy / maxE) * 100));
+  return Math.round(n.hunger * 0.4 + n.joy * 0.35 + energyPct * 0.25);
 }
 
 export type MoodLabel = 'ecstatic' | 'happy' | 'okay' | 'sad' | 'miserable';

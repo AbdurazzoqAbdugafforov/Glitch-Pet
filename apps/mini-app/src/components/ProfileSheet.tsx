@@ -59,7 +59,7 @@ export const ProfileSheet: React.FC<Props> = ({ open, onClose, locale, setLocale
   const unread = profile.unreadNotifications ?? 0;
 
   return (
-    <Sheet open={open} onClose={onClose} title={t('profile')}>
+    <Sheet open={open} onClose={onClose} title={user.displayName || ''}>
       <div className="space-y-4">
         <Segmented
           value={section}
