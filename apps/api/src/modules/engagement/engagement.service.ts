@@ -402,7 +402,8 @@ export class EngagementService {
    */
   public async handleMonetagPostback(query: Record<string, string | undefined>) {
     const expected = process.env.MONETAG_POSTBACK_SECRET || '';
-    const given = String(query.secret ?? '');
+    // A '+' pasted unencoded into the postback URL arrives as a space; undo that.
+    const given = String(query.secret ?? '').replace(/ /g, '+');
     const digest = (v: string) => crypto.createHash('sha256').update(v).digest();
     if (!expected || !crypto.timingSafeEqual(digest(given), digest(expected))) {
       throw new ForbiddenException('BAD_POSTBACK_SECRET');
