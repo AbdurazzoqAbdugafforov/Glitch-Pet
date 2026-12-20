@@ -526,7 +526,7 @@ export class EngagementService {
           isGiftEligible: r.isQualified && activeDays >= minActiveDaysForGift,
         };
       });
-    const botUsername = process.env.TELEGRAM_BOT_USERNAME || 'GlitchPetBot';
+    const botUsername = (process.env.TELEGRAM_BOT_USERNAME || 'GlitchPetBot').trim().replace(/^@/, '');
     return {
       referralCode: user.referralCode,
       deepLink: `https://t.me/${botUsername}?start=ref_${user.referralCode}`,

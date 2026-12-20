@@ -21,6 +21,11 @@ export class TelegramSetupService implements OnApplicationBootstrap {
     const env = process.env;
     if (env.NODE_ENV !== 'production' || env.TELEGRAM_AUTO_SETUP === 'false') return;
     const token = env.TELEGRAM_BOT_TOKEN || '';
+    if (token && !token.includes('REPLACE_WITH_REAL_BOT_TOKEN')) {
+      // Referral links are t.me/<bot>?start=ref_...: take the bot's real username
+      // from Telegram, so a missing or wrong TELEGRAM_BOT_USERNAME cannot break them.
+      void this.syncBotUsername(token).catch((err) => this.logger.error(`getMe failed: ${err?.message ?? err}`));
+    }
     const base = publicUrl() || (env.APP_DOMAIN ? `https://${env.APP_DOMAIN}` : undefined);
     if (!token || token.includes('REPLACE_WITH_REAL_BOT_TOKEN') || !base?.startsWith('https://')) {
       this.logger.warn('Telegram auto-setup skipped: needs TELEGRAM_BOT_TOKEN and an https PUBLIC_URL / RENDER_EXTERNAL_URL / APP_DOMAIN.');
@@ -39,6 +44,16 @@ export class TelegramSetupService implements OnApplicationBootstrap {
     const json: any = await res.json();
     if (!json.ok) throw new Error(`${method}: ${json.description || res.status}`);
     return json.result;
+  }
+
+  private async syncBotUsername(token: string) {
+    const me = await this.call(token, 'getMe', {});
+    if (!me?.username) return;
+    const configured = (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '');
+    if (configured.toLowerCase() !== String(me.username).toLowerCase()) {
+      this.logger.warn(`TELEGRAM_BOT_USERNAME was "${configured || '(unset)'}"; using the bot's real username "${me.username}" for invite links.`);
+    }
+    process.env.TELEGRAM_BOT_USERNAME = me.username;
   }
 
   private async run(token: string, base: string) {
