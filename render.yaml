@@ -37,6 +37,8 @@ services:
         generateValue: true
       - key: TELEGRAM_WEBHOOK_SECRET
         generateValue: true
+      - key: MONETAG_POSTBACK_SECRET
+        generateValue: true # copy into the Monetag postback URL
       # Asked for when the Blueprint is created
       - key: DATABASE_URL
         sync: false # Neon connection string (…?sslmode=require)
@@ -48,3 +50,5 @@ services:
         sync: false
       - key: SEED_SUPER_ADMIN_PASSWORD
         sync: false # 12+ characters, your own
+      - key: MONETAG_ZONE_ID
+        sync: false # numeric main SDK zone id from Monetag (optional)

@@ -25,6 +25,12 @@ export function assertSafeProductionConfig(env: NodeJS.ProcessEnv = process.env)
   if (!(env.TELEGRAM_MINI_APP_URL || '').startsWith('https://') || looksPlaceholder(env.TELEGRAM_MINI_APP_URL))
     problems.push('TELEGRAM_MINI_APP_URL (or PUBLIC_URL) must be your real https:// address.');
 
+  if (env.MONETAG_ZONE_ID) {
+    if (!/^\d+$/.test(env.MONETAG_ZONE_ID.trim())) problems.push('MONETAG_ZONE_ID must be the numeric zone id from Monetag.');
+    if (looksPlaceholder(env.MONETAG_POSTBACK_SECRET) || (env.MONETAG_POSTBACK_SECRET || '').length < 24)
+      problems.push('MONETAG_POSTBACK_SECRET must be 24+ random characters when MONETAG_ZONE_ID is set.');
+  }
+
   if (problems.length) {
     throw new Error(
       `Unsafe production config, API not started:\n - ${problems.join('\n - ')}\n` +

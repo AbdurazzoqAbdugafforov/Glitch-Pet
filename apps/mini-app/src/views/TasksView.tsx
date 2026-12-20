@@ -27,6 +27,7 @@ import type { ViewProps } from '../App';
 import { GiftCoinIcon } from '../components/CreatureArt';
 import { DnaIcon, EmptyState, ProgressBar, Reward, Segmented, SparkIcon, haptic } from '../components/ui';
 import { apiRequest } from '../lib/api';
+import { showMonetagRewarded } from '../lib/monetag';
 import { fmt } from '../lib/game';
 
 const GROUPS = [
@@ -208,22 +209,56 @@ const Missions: React.FC<ViewProps & { missionsQuery: any }> = ({
   const adGiftCoins = profile.economy?.adRewardGiftCoins ?? 5;
   const adsExhausted = adsUsed >= adsLimit;
 
+  const announceReward = (gotSpark: number, gotGift: number) => {
+    haptic('success');
+    const parts = [
+      gotSpark > 0 ? `+${fmt(gotSpark)} SPARK` : '',
+      gotGift > 0 ? `+${fmt(gotGift)} Gift Coins` : '',
+    ].filter(Boolean);
+    notify(`${t('ad_thanks')}${parts.length ? ` (${parts.join(' · ')})` : ''}`);
+    onRefresh();
+  };
+
   const watchAd = async () => {
     setAdBusy(true);
     try {
-      const impressionId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const res = await apiRequest<any>('/v1/ads/rewarded', {
-        method: 'POST',
-        body: JSON.stringify({ providerId: 'adsgram_sandbox', impressionId }),
-      });
-      haptic('success');
-      const gotSpark = res.rewardSpark ?? adSpark;
-      const gotGift = res.rewardGiftCoins ?? adGiftCoins;
-      const parts = [
-        gotSpark > 0 ? `+${fmt(gotSpark)} SPARK` : '',
-        gotGift > 0 ? `+${fmt(gotGift)} Gift Coins` : '',
-      ].filter(Boolean);
-      notify(`${t('ad_thanks')}${parts.length ? ` (${parts.join(' · ')})` : ''}`);
+      const start = await apiRequest<{ provider: 'monetag' | 'sandbox'; zoneId?: string; ymid?: string }>(
+        '/v1/ads/rewarded/start',
+        { method: 'POST', body: '{}' },
+      );
+
+      if (start.provider === 'sandbox' || !start.zoneId || !start.ymid) {
+        const impressionId = `imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const res = await apiRequest<any>('/v1/ads/rewarded', {
+          method: 'POST',
+          body: JSON.stringify({ providerId: 'adsgram_sandbox', impressionId }),
+        });
+        announceReward(res.rewardSpark ?? adSpark, res.rewardGiftCoins ?? adGiftCoins);
+        return;
+      }
+
+      try {
+        await showMonetagRewarded(start.zoneId, start.ymid);
+      } catch {
+        // Monetag may still confirm the view; the status check below decides.
+      }
+
+      // The reward is granted by Monetag's server postback; wait briefly for it.
+      for (let i = 0; i < 12; i++) {
+        const st = await apiRequest<any>(`/v1/ads/rewarded/${encodeURIComponent(start.ymid)}`);
+        if (st.status === 'VERIFIED') {
+          announceReward(st.rewardSpark ?? adSpark, st.rewardGiftCoins ?? adGiftCoins);
+          return;
+        }
+        if (st.status === 'REJECTED') {
+          haptic('error');
+          notify(t('ad_unavailable'));
+          onRefresh();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      notify(t('ad_pending'));
       onRefresh();
     } catch (err) {
       fail(err);

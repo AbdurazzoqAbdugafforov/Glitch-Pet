@@ -34,7 +34,10 @@ Base URL: `/v1`
 - `GET /v1/missions` — List active Daily, Weekly, Sponsored, and Special Event missions.
 - `POST /v1/missions/:id/verify` — Server-side verify & claim mission.
 - `POST /v1/webhooks/sponsors/:sponsorId` — HMAC-signed sponsor conversion callback.
-- `POST /v1/ads/rewarded` — Record optional rewarded video ad impression.
+- `POST /v1/ads/rewarded/start` — Open a Monetag rewarded ad show; returns `{ provider, zoneId, ymid }`.
+- `GET /v1/ads/rewarded/:ymid` — Status of that show (`PENDING` / `VERIFIED` / `REJECTED`).
+- `GET /v1/ads/monetag/postback?secret=…&ymid={ymid}&event_type={event_type}&reward_event_type={reward_event_type}&estimated_price={estimated_price}&telegram_id={telegram_id}` — Monetag server postback; the only way rewards are granted in production.
+- `POST /v1/ads/rewarded` — Sandbox only: reward without a provider.
 - `GET /v1/referrals` — Unique Telegram deep link & qualified referral stats.
 - `POST /v1/battles/fight` — Body `{ petId, tier, stance }`. Deterministic server-seeded battle; costs the pet's own energy, mood adds a small power bonus.
 - `GET /v1/battles/history` — Recent battle logs.

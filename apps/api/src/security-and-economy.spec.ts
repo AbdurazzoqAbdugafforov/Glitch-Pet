@@ -810,6 +810,54 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
     expect(store.getWallet(user.id, CurrencyCode.GIFT_CREDITS).available).toBe(25);
   });
 
+  it('24b. Monetag rewards only via a valued server postback, once per ymid, with secret and Telegram id checks', async () => {
+    const prev = { zone: process.env.MONETAG_ZONE_ID, secret: process.env.MONETAG_POSTBACK_SECRET };
+    process.env.MONETAG_ZONE_ID = '1234567';
+    process.env.MONETAG_POSTBACK_SECRET = 'test-monetag-secret-0123456789';
+    try {
+      const { user } = await auth.authenticateSandbox({ telegramId: '6020', username: 'monetag_user' });
+      const gift = () => store.getWallet(user.id, CurrencyCode.GIFT_CREDITS).available;
+      const secret = process.env.MONETAG_POSTBACK_SECRET;
+
+      const s1 = await engagement.startRewardedAd(user.id);
+      expect(s1.provider).toBe('monetag');
+      const ymid = (s1 as any).ymid as string;
+      expect(engagement.getRewardedAdStatus(user.id, ymid).status).toBe('PENDING');
+
+      // Wrong secret is refused
+      await expect(
+        engagement.handleMonetagPostback({ secret: 'nope', ymid, event_type: 'impression', reward_event_type: 'valued' }),
+      ).rejects.toThrow();
+      // Unpaid impression on another show is rejected, no reward
+      const s2 = (await engagement.startRewardedAd(user.id)) as any;
+      const r2 = await engagement.handleMonetagPostback({ secret, ymid: s2.ymid, event_type: 'impression', reward_event_type: 'non_valued' });
+      expect(r2.result).toBe('rejected_non_valued');
+      // Postback for someone else's Telegram id is rejected
+      const s3 = (await engagement.startRewardedAd(user.id)) as any;
+      const r3 = await engagement.handleMonetagPostback({ secret, ymid: s3.ymid, event_type: 'impression', reward_event_type: 'valued', telegram_id: '999' });
+      expect(r3.result).toBe('rejected_telegram_mismatch');
+      expect(gift()).toBe(0);
+
+      // Valued impression rewards once, even when Monetag retries
+      const ok = { secret, ymid, event_type: 'impression', reward_event_type: 'valued', estimated_price: '0.0021000', telegram_id: '6020' };
+      const results = await Promise.all([engagement.handleMonetagPostback(ok), engagement.handleMonetagPostback(ok)]);
+      expect(results.filter((r) => r.result === 'rewarded').length).toBe(1);
+      expect(gift()).toBe(5);
+      expect(store.getWallet(user.id, CurrencyCode.SPARK).available).toBeGreaterThanOrEqual(350);
+      expect(engagement.getRewardedAdStatus(user.id, ymid).status).toBe('VERIFIED');
+
+      // Unknown ymid is acknowledged without effect; another player cannot read this show
+      expect((await engagement.handleMonetagPostback({ ...ok, ymid: 'gp_unknown' })).result).toBe('ignored_unknown_ymid');
+      const { user: other } = await auth.authenticateSandbox({ telegramId: '6021', username: 'other_user' });
+      expect(() => engagement.getRewardedAdStatus(other.id, ymid)).toThrow();
+    } finally {
+      process.env.MONETAG_ZONE_ID = prev.zone;
+      process.env.MONETAG_POSTBACK_SECRET = prev.secret;
+      if (prev.zone === undefined) delete process.env.MONETAG_ZONE_ID;
+      if (prev.secret === undefined) delete process.env.MONETAG_POSTBACK_SECRET;
+    }
+  });
+
   it('25. Gifts catalog integrates Telegram getAvailableGifts sticker metadata while keeping game prices separate', async () => {
     const { user } = await auth.authenticateSandbox({ telegramId: '6013', username: 'tg_gifts_user' });
 

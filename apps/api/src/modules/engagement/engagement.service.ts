@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
@@ -235,6 +237,51 @@ export class EngagementService {
   // ADVERTISING (MODULAR REWARDED VIDEO — ADSGRAM / TADS / SANDBOX)
   // ==========================================================================
 
+  private todayVerifiedAdCount(userId: string): number {
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    return Array.from(this.store.adEvents.values()).filter(
+      (e) =>
+        e.userId === userId &&
+        e.verificationStatus === 'VERIFIED' &&
+        e.createdAt.startsWith(todayPrefix),
+    ).length;
+  }
+
+  /** Credits SPARK + Gift Coins for one verified ad view. Ledger keys make it idempotent per impression. */
+  private async creditAdReward(userId: string, providerId: string, impressionId: string) {
+    const rewardSpark = this.store.economy.adRewardSpark ?? 350;
+    const rewardGiftCoins = this.store.economy.adRewardGiftCoins ?? 5;
+    if (rewardSpark > 0) {
+      await this.ledger.credit({
+        idempotencyKey: `ad_reward_spark:${impressionId}`,
+        userId,
+        currency: CurrencyCode.SPARK,
+        type: 'AD_REWARD',
+        amount: rewardSpark,
+        source: `ad:${providerId}`,
+        destination: `wallet:${userId}:SPARK`,
+        referenceId: impressionId,
+      });
+    }
+    if (rewardGiftCoins > 0) {
+      await this.ledger.credit({
+        idempotencyKey: `ad_reward_gift:${impressionId}`,
+        userId,
+        currency: CurrencyCode.GIFT_CREDITS,
+        type: 'AD_REWARD',
+        amount: rewardGiftCoins,
+        source: `ad:${providerId}`,
+        destination: `wallet:${userId}:GIFT_CREDITS`,
+        referenceId: impressionId,
+      });
+    }
+    return { rewardSpark, rewardGiftCoins };
+  }
+
+  /**
+   * Sandbox-only: rewards on the client's word. Production rewards come only from the
+   * Monetag server postback (startRewardedAd + handleMonetagPostback).
+   */
   public async recordRewardedAdWatch(userId: string, providerId: string, impressionId: string) {
     return this.store.withLock(`ad:user:${userId}`, async () => {
       const existing = Array.from(this.store.adEvents.values()).find(
@@ -244,20 +291,13 @@ export class EngagementService {
         return { adEvent: existing, idempotentReplay: true };
       }
 
-      const todayPrefix = new Date().toISOString().slice(0, 10);
-      const todayCount = Array.from(this.store.adEvents.values()).filter(
-        (e) =>
-          e.userId === userId &&
-          e.verificationStatus === 'VERIFIED' &&
-          e.createdAt.startsWith(todayPrefix),
-      ).length;
+      const todayCount = this.todayVerifiedAdCount(userId);
       if (todayCount >= this.store.economy.dailyAdWatchLimit) {
         throw new ConflictException('DAILY_AD_LIMIT_REACHED');
       }
 
       const rewardSpark = this.store.economy.adRewardSpark ?? 350;
       const rewardGiftCoins = this.store.economy.adRewardGiftCoins ?? 5;
-      const isSandbox = process.env.SANDBOX_MODE === 'true';
 
       const evt = {
         id: this.store.newId('adv'),
@@ -268,37 +308,13 @@ export class EngagementService {
         format: 'rewarded_video' as const,
         rewardSpark,
         rewardGiftCoins,
-        estimatedRevenueUsd: 0.014,
-        confirmedRevenueUsd: isSandbox ? 0 : 0.012,
+        estimatedRevenueUsd: 0,
+        confirmedRevenueUsd: 0,
         verificationStatus: 'VERIFIED' as const,
         createdAt: new Date().toISOString(),
       };
       this.store.adEvents.set(evt.id, evt);
-
-      if (rewardSpark > 0) {
-        await this.ledger.credit({
-          idempotencyKey: `ad_reward_spark:${impressionId}`,
-          userId,
-          currency: CurrencyCode.SPARK,
-          type: 'AD_REWARD',
-          amount: rewardSpark,
-          source: `ad:${providerId}`,
-          destination: `wallet:${userId}:SPARK`,
-          referenceId: impressionId,
-        });
-      }
-      if (rewardGiftCoins > 0) {
-        await this.ledger.credit({
-          idempotencyKey: `ad_reward_gift:${impressionId}`,
-          userId,
-          currency: CurrencyCode.GIFT_CREDITS,
-          type: 'AD_REWARD',
-          amount: rewardGiftCoins,
-          source: `ad:${providerId}`,
-          destination: `wallet:${userId}:GIFT_CREDITS`,
-          referenceId: impressionId,
-        });
-      }
+      await this.creditAdReward(userId, providerId, impressionId);
 
       return {
         adEvent: evt,
@@ -309,6 +325,133 @@ export class EngagementService {
         idempotentReplay: false,
         wallets: this.ledger.getUserWallets(userId),
       };
+    });
+  }
+
+  /** Monetag zone id when the provider is configured, else null. */
+  public monetagZoneId(): string | null {
+    const zone = (process.env.MONETAG_ZONE_ID || '').trim();
+    return /^\d+$/.test(zone) && (process.env.MONETAG_POSTBACK_SECRET || '').length > 0 ? zone : null;
+  }
+
+  /**
+   * Opens one rewarded ad show: makes a single-use ymid that the Mini App passes to
+   * Monetag's show_<zone>({ ymid }). The reward is granted only when Monetag's server
+   * postback confirms a paid ("valued") impression for that ymid.
+   */
+  public async startRewardedAd(userId: string) {
+    const zoneId = this.monetagZoneId();
+    if (!zoneId) {
+      if (process.env.SANDBOX_MODE === 'true') return { provider: 'sandbox' as const };
+      throw new ServiceUnavailableException('AD_PROVIDER_NOT_CONFIGURED');
+    }
+    return this.store.withLock(`ad:user:${userId}`, async () => {
+      const limit = this.store.economy.dailyAdWatchLimit;
+      if (this.todayVerifiedAdCount(userId) >= limit) {
+        throw new ConflictException('DAILY_AD_LIMIT_REACHED');
+      }
+      const todayPrefix = new Date().toISOString().slice(0, 10);
+      const startedToday = Array.from(this.store.adEvents.values()).filter(
+        (e) => e.userId === userId && e.providerId === 'monetag' && e.createdAt.startsWith(todayPrefix),
+      ).length;
+      if (startedToday >= Math.max(10, limit * 4)) {
+        throw new ConflictException('AD_START_LIMIT_REACHED');
+      }
+
+      const ymid = `gp${crypto.randomBytes(12).toString('hex')}`;
+      const evt = {
+        id: this.store.newId('adv'),
+        providerId: 'monetag',
+        userId,
+        impressionId: ymid,
+        campaignId: `monetag:${zoneId}`,
+        format: 'rewarded_video' as const,
+        rewardSpark: 0,
+        rewardGiftCoins: 0,
+        estimatedRevenueUsd: 0,
+        confirmedRevenueUsd: 0,
+        verificationStatus: 'PENDING' as const,
+        createdAt: new Date().toISOString(),
+      };
+      this.store.adEvents.set(evt.id, evt);
+      return { provider: 'monetag' as const, zoneId, ymid };
+    });
+  }
+
+  /** Lets the Mini App see whether the postback for its ymid has arrived. */
+  public getRewardedAdStatus(userId: string, ymid: string) {
+    const evt = Array.from(this.store.adEvents.values()).find(
+      (e) => e.impressionId === ymid && e.userId === userId,
+    );
+    if (!evt) throw new NotFoundException('AD_SHOW_NOT_FOUND');
+    return {
+      status: evt.verificationStatus,
+      rewardSpark: evt.rewardSpark,
+      rewardGiftCoins: evt.rewardGiftCoins,
+      dailyAdsUsed: this.todayVerifiedAdCount(userId),
+      dailyAdLimit: this.store.economy.dailyAdWatchLimit,
+      wallets: evt.verificationStatus === 'VERIFIED' ? this.ledger.getUserWallets(userId) : undefined,
+    };
+  }
+
+  /**
+   * Monetag server postback (GET, macros in the query). Monetag signs nothing, so the URL
+   * carries our own secret, which stays in Monetag's dashboard and never reaches the app.
+   * Rewards only a "valued" impression, once per ymid; answers 200 for anything it ignores
+   * so Monetag does not keep retrying.
+   */
+  public async handleMonetagPostback(query: Record<string, string | undefined>) {
+    const expected = process.env.MONETAG_POSTBACK_SECRET || '';
+    const given = String(query.secret ?? '');
+    const digest = (v: string) => crypto.createHash('sha256').update(v).digest();
+    if (!expected || !crypto.timingSafeEqual(digest(given), digest(expected))) {
+      throw new ForbiddenException('BAD_POSTBACK_SECRET');
+    }
+
+    const ymid = String(query.ymid ?? '');
+    const eventType = String(query.event_type ?? '');
+    const valued = String(query.reward_event_type ?? '') === 'valued';
+    const price = Number.parseFloat(String(query.estimated_price ?? '0'));
+    const priceUsd = Number.isFinite(price) && price > 0 && price < 10 ? price : 0;
+
+    const evt = ymid
+      ? Array.from(this.store.adEvents.values()).find(
+          (e) => e.impressionId === ymid && e.providerId === 'monetag',
+        )
+      : undefined;
+    if (!evt) return { ok: true, result: 'ignored_unknown_ymid' };
+
+    return this.store.withLock(`ad:user:${evt.userId}`, async () => {
+      if (valued && priceUsd > 0) {
+        evt.confirmedRevenueUsd = Number((evt.confirmedRevenueUsd + priceUsd).toFixed(7));
+        if (eventType === 'impression') evt.estimatedRevenueUsd = priceUsd;
+      }
+      if (eventType !== 'impression' || evt.verificationStatus !== 'PENDING') {
+        this.store.adEvents.set(evt.id, evt);
+        return { ok: true, result: 'noted' };
+      }
+
+      const user = this.store.users.get(evt.userId);
+      const tgId = String(query.telegram_id ?? '');
+      const reject = (result: string) => {
+        evt.verificationStatus = 'REJECTED';
+        this.store.adEvents.set(evt.id, evt);
+        return { ok: true, result };
+      };
+      if (!user) return reject('rejected_unknown_user');
+      if (tgId && tgId !== String(user.telegramId)) return reject('rejected_telegram_mismatch');
+      if (!valued) return reject('rejected_non_valued');
+      if (this.todayVerifiedAdCount(evt.userId) >= this.store.economy.dailyAdWatchLimit) {
+        return reject('rejected_daily_limit');
+      }
+
+      const { rewardSpark, rewardGiftCoins } = await this.creditAdReward(evt.userId, 'monetag', ymid);
+      evt.rewardSpark = rewardSpark;
+      evt.rewardGiftCoins = rewardGiftCoins;
+      evt.verificationStatus = 'VERIFIED';
+      evt.createdAt = new Date().toISOString();
+      this.store.adEvents.set(evt.id, evt);
+      return { ok: true, result: 'rewarded' };
     });
   }
 
