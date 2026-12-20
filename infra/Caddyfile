@@ -1,0 +1,20 @@
+# GLITCH PET — HTTPS reverse proxy. Domains come from .env (APP_DOMAIN, ADMIN_DOMAIN).
+# Mini App + API + Telegram webhook (https://APP_DOMAIN/v1/telegram/webhook)
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	@api path /v1/* /health
+	handle @api {
+		reverse_proxy api:4000
+	}
+
+	handle {
+		reverse_proxy mini-app:80
+	}
+}
+
+# Admin console (its own nginx forwards /v1 to the API)
+{$ADMIN_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy admin:80
+}

@@ -1,0 +1,502 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  CurrencyCode,
+  GiftFulfillmentMode,
+  RedeemGiftRequestSchema,
+  RedemptionStatus,
+  canTransitionRedemption,
+} from '@glitch-pet/shared';
+import { LedgerService } from '../../common/ledger.service';
+import {
+  GiftRedemptionRecord,
+  StarPaymentRecord,
+  StoreService,
+} from '../../common/store.service';
+import { TelegramGiftAdapter } from './telegram-gift.adapter';
+
+@Injectable()
+export class GiftsService {
+  constructor(
+    private readonly store: StoreService,
+    private readonly ledger: LedgerService,
+    private readonly telegramAdapter: TelegramGiftAdapter,
+  ) {}
+
+  public evaluateGiftRequirements(userId: string, gift: { requirements?: any }) {
+    const user = this.store.users.get(userId);
+    const pets = Array.from(this.store.pets.values()).filter((p) => p.userId === userId);
+    const maxPetLevel = Math.max(1, ...pets.map((p) => p.level));
+    const maxEvolutionStage = Math.max(1, ...pets.map((p) => p.evolutionStage));
+    const qualifiedReferrals = Array.from(this.store.referrals.values()).filter(
+      (r) => r.referrerId === userId && r.isQualified,
+    ).length;
+    const battlesWon = user?.battlesWon ?? 0;
+    const loginStreak = user?.loginStreak ?? 1;
+
+    const req = gift.requirements ?? {
+      minQualifiedReferrals: 5,
+      minPetLevel: 5,
+      minEvolutionStage: 1,
+      minBattlesWon: 3,
+      minLoginStreak: 3,
+    };
+
+    const checks = {
+      qualifiedReferrals: {
+        current: qualifiedReferrals,
+        required: req.minQualifiedReferrals,
+        met: qualifiedReferrals >= req.minQualifiedReferrals,
+      },
+      petLevel: {
+        current: maxPetLevel,
+        required: req.minPetLevel,
+        met: maxPetLevel >= req.minPetLevel,
+      },
+      evolutionStage: {
+        current: maxEvolutionStage,
+        required: req.minEvolutionStage,
+        met: maxEvolutionStage >= req.minEvolutionStage,
+      },
+      battlesWon: {
+        current: battlesWon,
+        required: req.minBattlesWon,
+        met: battlesWon >= req.minBattlesWon,
+      },
+      loginStreak: {
+        current: loginStreak,
+        required: req.minLoginStreak,
+        met: loginStreak >= req.minLoginStreak,
+      },
+    };
+
+    const unmetReasons: string[] = [];
+    if (!checks.qualifiedReferrals.met) {
+      unmetReasons.push(`NEED_${req.minQualifiedReferrals}_FRIENDS`);
+    }
+    if (!checks.petLevel.met) {
+      unmetReasons.push(`NEED_PET_LEVEL_${req.minPetLevel}`);
+    }
+    if (!checks.evolutionStage.met) {
+      unmetReasons.push(`NEED_EVOLUTION_STAGE_${req.minEvolutionStage}`);
+    }
+    if (!checks.battlesWon.met) {
+      unmetReasons.push(`NEED_${req.minBattlesWon}_BATTLE_WINS`);
+    }
+    if (!checks.loginStreak.met) {
+      unmetReasons.push(`NEED_${req.minLoginStreak}_DAY_STREAK`);
+    }
+
+    return {
+      checks,
+      allRequirementsMet: unmetReasons.length === 0,
+      unmetReasons,
+    };
+  }
+
+  public listCatalog(userId: string) {
+    const giftCoinBalance = this.store.getWallet(userId, CurrencyCode.GIFT_CREDITS).available;
+    const defaultCommission = this.store.economy.defaultStarsCommission;
+
+    return Array.from(this.store.gifts.values())
+      .filter((g) => g.isEnabled)
+      .map((g) => {
+        const starsCommission = g.starsCommission ?? defaultCommission;
+        const inStock = g.remainingStock === null || g.remainingStock > 0;
+        const available = inStock && g.fulfillmentMode !== GiftFulfillmentMode.UNAVAILABLE;
+        const reqEval = this.evaluateGiftRequirements(userId, g);
+        const hasEnoughGiftCoins = giftCoinBalance >= g.giftCoinPrice;
+        const eligible = available && reqEval.allRequirementsMet && hasEnoughGiftCoins;
+        return {
+          ...g,
+          starsCommission,
+          inStock,
+          eligible,
+          eligibleWithGiftCoins: hasEnoughGiftCoins,
+          requirementChecks: reqEval.checks,
+          allRequirementsMet: reqEval.allRequirementsMet,
+          unmetReasons: reqEval.unmetReasons,
+          missingGiftCoins: Math.max(0, g.giftCoinPrice - giftCoinBalance),
+          providerMode: this.telegramAdapter.mode,
+        };
+      });
+  }
+
+  public getUserOrders(userId: string) {
+    return Array.from(this.store.redemptions.values())
+      .filter((r) => r.userId === userId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public getOrderById(userId: string, redemptionId: string) {
+    const order = this.store.redemptions.get(redemptionId);
+    if (!order || order.userId !== userId) {
+      throw new NotFoundException('REDEMPTION_NOT_FOUND');
+    }
+    return order;
+  }
+
+  private transition(order: GiftRedemptionRecord, next: RedemptionStatus) {
+    if (!canTransitionRedemption(order.status, next)) {
+      throw new ConflictException(
+        `INVALID_REDEMPTION_TRANSITION:${order.status}->${next}`,
+      );
+    }
+    order.status = next;
+    order.updatedAt = new Date().toISOString();
+  }
+
+  /**
+   * Step 1-6 of Gift Purchase Flow:
+   * - Validates balance, availability, and explicit commission acceptance
+   * - Atomically reserves SPARK + stock (prevents concurrent double-spend!)
+   * - Creates official Telegram Stars (XTR) invoice link for the 25 Stars commission
+   */
+  public async initiateRedemption(userId: string, body: unknown) {
+    const parsed = RedeemGiftRequestSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const { giftId, idempotencyKey } = parsed.data;
+    const currencyCode = CurrencyCode.GIFT_CREDITS;
+
+    // Idempotency check BEFORE acquiring locks
+    const existingId = this.store.redemptionsByIdempotency.get(idempotencyKey);
+    if (existingId) {
+      const existing = this.store.redemptions.get(existingId)!;
+      if (existing.userId !== userId) {
+        throw new ForbiddenException('IDEMPOTENCY_KEY_OWNED_BY_OTHER_USER');
+      }
+      return { redemption: existing, idempotentReplay: true };
+    }
+
+    return this.store.withLock(`redeem:user:${userId}`, async () => {
+      // Re-check idempotency inside lock
+      const replayId = this.store.redemptionsByIdempotency.get(idempotencyKey);
+      if (replayId) {
+        return { redemption: this.store.redemptions.get(replayId)!, idempotentReplay: true };
+      }
+
+      const gift = this.store.gifts.get(giftId);
+      if (!gift || !gift.isEnabled || gift.fulfillmentMode === GiftFulfillmentMode.UNAVAILABLE) {
+        throw new NotFoundException('GIFT_UNAVAILABLE');
+      }
+
+      // Enforce Virus-style viral & progression unlock requirements on the server!
+      const reqEval = this.evaluateGiftRequirements(userId, gift);
+      if (!reqEval.allRequirementsMet) {
+        throw new ConflictException(`GIFT_REQUIREMENTS_NOT_MET:${reqEval.unmetReasons.join(',')}`);
+      }
+
+      const starsCommission = gift.starsCommission ?? this.store.economy.defaultStarsCommission;
+
+      // Reserve stock inside gift lock
+      await this.store.withLock(`gift:stock:${giftId}`, async () => {
+        if (gift.remainingStock !== null) {
+          if (gift.remainingStock <= 0) {
+            throw new ConflictException('GIFT_OUT_OF_STOCK');
+          }
+          gift.remainingStock -= 1;
+          gift.reservedStock += 1;
+        }
+      });
+
+      const redemptionId = this.store.newId('rdm');
+      const invoicePayload = `gp_stars_${redemptionId}`;
+      const now = new Date().toISOString();
+      const paymentAmount = gift.giftCoinPrice;
+
+      // Atomically reserve GIFT_CREDITS so two concurrent redemptions CANNOT double-spend!
+      try {
+        await this.ledger.reserve({
+          idempotencyKey: `gift_reserve:${redemptionId}`,
+          userId,
+          currency: currencyCode,
+          type: 'GIFT_RESERVE',
+          amount: paymentAmount,
+          source: `wallet:${userId}:${currencyCode}`,
+          destination: `escrow:gift:${redemptionId}`,
+          referenceId: redemptionId,
+        });
+      } catch (err) {
+        // Roll back stock reservation if balance is insufficient
+        await this.store.withLock(`gift:stock:${giftId}`, () => {
+          if (gift.remainingStock !== null) {
+            gift.remainingStock += 1;
+            gift.reservedStock = Math.max(0, gift.reservedStock - 1);
+          }
+        });
+        throw err;
+      }
+
+      const invoice = await this.telegramAdapter.createStarsInvoiceLink({
+        title: `GLITCH PET: ${gift.name}`,
+        description: `Redeem ${gift.name} (${paymentAmount.toLocaleString()} Gift Coins reserved). Commission: ${starsCommission} Telegram Stars.`,
+        payload: invoicePayload,
+        starsAmount: starsCommission,
+      });
+
+      const order: GiftRedemptionRecord = {
+        id: redemptionId,
+        idempotencyKey,
+        userId,
+        giftId: gift.id,
+        giftName: gift.name,
+        status: RedemptionStatus.CREATED,
+        paymentCurrency: currencyCode,
+        paymentAmount,
+        sparkAmount: 0,
+        starsCommission,
+        invoiceUrl: invoice.invoiceUrl,
+        invoicePayload,
+        isSandbox: invoice.isSandbox,
+        createdAt: now,
+        updatedAt: now,
+      };
+      this.transition(order, RedemptionStatus.WAITING_FOR_STARS);
+
+      this.store.redemptions.set(order.id, order);
+      this.store.redemptionsByIdempotency.set(idempotencyKey, order.id);
+
+      const payment: StarPaymentRecord = {
+        id: this.store.newId('pay'),
+        redemptionId: order.id,
+        userId,
+        invoicePayload,
+        starsAmount: starsCommission,
+        currency: 'XTR',
+        status: 'INVOICE_CREATED',
+        createdAt: now,
+      };
+      this.store.starPayments.set(payment.id, payment);
+
+      return { redemption: order, idempotentReplay: false };
+    });
+  }
+
+  /**
+   * Handles verified Telegram `successful_payment` webhook (or explicit Sandbox confirmation).
+   * Strictly idempotent on `telegramPaymentChargeId` so duplicate callbacks NEVER double-deliver or double-deduct!
+   */
+  public async handleSuccessfulStarPayment(params: {
+    invoicePayload: string;
+    telegramPaymentChargeId: string;
+    totalAmountStars: number;
+    currency: string;
+  }) {
+    if (params.currency !== 'XTR') {
+      throw new BadRequestException('INVALID_PAYMENT_CURRENCY');
+    }
+
+    // Strict deduplication on telegram_payment_charge_id
+    const seenRedemptionId = this.store.starPaymentByChargeId.get(
+      params.telegramPaymentChargeId,
+    );
+    if (seenRedemptionId) {
+      return {
+        redemption: this.store.redemptions.get(seenRedemptionId)!,
+        idempotentReplay: true,
+      };
+    }
+
+    const order = Array.from(this.store.redemptions.values()).find(
+      (r) => r.invoicePayload === params.invoicePayload,
+    );
+    if (!order) {
+      throw new NotFoundException('ORDER_FOR_INVOICE_NOT_FOUND');
+    }
+
+    return this.store.withLock(`redeem:order:${order.id}`, async () => {
+      if (this.store.starPaymentByChargeId.has(params.telegramPaymentChargeId)) {
+        return { redemption: order, idempotentReplay: true };
+      }
+      if (order.status !== RedemptionStatus.WAITING_FOR_STARS) {
+        return { redemption: order, idempotentReplay: true };
+      }
+      if (params.totalAmountStars < order.starsCommission) {
+        throw new BadRequestException('UNDERPAID_STARS_COMMISSION');
+      }
+
+      // Mark Stars payment confirmed
+      this.store.starPaymentByChargeId.set(params.telegramPaymentChargeId, order.id);
+      order.telegramPaymentChargeId = params.telegramPaymentChargeId;
+      this.transition(order, RedemptionStatus.PAYMENT_CONFIRMED);
+
+      const payment = Array.from(this.store.starPayments.values()).find(
+        (p) => p.redemptionId === order.id,
+      );
+      if (payment) {
+        payment.telegramPaymentChargeId = params.telegramPaymentChargeId;
+        payment.status = 'PAID';
+        payment.paidAt = new Date().toISOString();
+      }
+
+      // Coins are already reserved in initiateRedemption; record state transition
+      this.transition(order, RedemptionStatus.COINS_RESERVED);
+
+      // Dispatch Gift delivery!
+      return {
+        redemption: await this.executeGiftDelivery(order),
+        idempotentReplay: false,
+      };
+    });
+  }
+
+  public async executeGiftDelivery(order: GiftRedemptionRecord): Promise<GiftRedemptionRecord> {
+    const gift = this.store.gifts.get(order.giftId)!;
+    const user = this.store.users.get(order.userId)!;
+
+    this.transition(order, RedemptionStatus.PROCESSING);
+
+    // If gift requires manual fulfillment (e.g. non-API collectible), leave in PROCESSING & notify admin
+    if (gift.fulfillmentMode === GiftFulfillmentMode.MANUAL_FULFILLMENT || !gift.telegramGiftId) {
+      order.supportTicketId = this.store.newId('tkt');
+      this.store.pushNotification(
+        user.id,
+        'GIFT_PROCESSING',
+        `${gift.name} Queued for Verified Dispatch`,
+        `Your 25 Stars commission is confirmed and ${order.sparkAmount.toLocaleString()} SPARK is reserved. Ticket ${order.supportTicketId}.`,
+      );
+      this.store.createAuditLog({
+        actorType: 'system',
+        action: 'GIFT_MANUAL_FULFILLMENT_QUEUED',
+        targetType: 'gift_redemption',
+        targetId: order.id,
+        after: { supportTicketId: order.supportTicketId },
+      });
+      return order;
+    }
+
+    const result = await this.telegramAdapter.sendGift({
+      telegramUserId: user.telegramId,
+      telegramGiftId: gift.telegramGiftId,
+      text: `GLITCH PET Reward: ${gift.name}`,
+      idempotencyKey: order.idempotencyKey,
+    });
+
+    const orderCurrency = order.paymentCurrency ?? CurrencyCode.SPARK;
+    const orderAmount = order.paymentAmount ?? order.sparkAmount;
+
+    if (result.ok) {
+      // Permanently capture reserved coins (SPARK or GIFT_CREDITS)
+      await this.ledger.captureReserved({
+        idempotencyKey: `gift_capture:${order.id}`,
+        userId: order.userId,
+        currency: orderCurrency,
+        type: 'GIFT_CAPTURE',
+        amount: orderAmount,
+        source: `escrow:gift:${order.id}`,
+        destination: 'system:treasury:gifts',
+        referenceId: order.id,
+      });
+
+      if (gift.reservedStock > 0) gift.reservedStock -= 1;
+
+      order.telegramDeliveryRef = result.deliveryRef;
+      this.transition(order, RedemptionStatus.DELIVERED);
+
+      this.store.pushNotification(
+        user.id,
+        'GIFT_DELIVERED',
+        `Gift Delivered: ${gift.name}!`,
+        `Delivered to your Telegram profile (Ref: ${result.deliveryRef}).`,
+      );
+      return order;
+    }
+
+    // DELIVERY FAILED — Protect the user!
+    // 1. Release reserved coins back to user's available wallet
+    // 2. Release reserved stock
+    // 3. Initiate Telegram Stars refund & create support ticket
+    order.failureReason = `${result.errorCode}: ${result.errorMessage}`;
+    order.supportTicketId = this.store.newId('tkt');
+    this.transition(order, RedemptionStatus.FAILED);
+
+    await this.ledger.releaseReserved({
+      idempotencyKey: `gift_release:${order.id}`,
+      userId: order.userId,
+      currency: orderCurrency,
+      type: 'GIFT_RELEASE',
+      amount: orderAmount,
+      source: `escrow:gift:${order.id}`,
+      destination: `wallet:${order.userId}:${orderCurrency}`,
+      referenceId: order.id,
+      metadata: { reason: order.failureReason },
+    });
+
+    if (gift.remainingStock !== null) {
+      gift.remainingStock += 1;
+      gift.reservedStock = Math.max(0, gift.reservedStock - 1);
+    }
+
+    this.transition(order, RedemptionStatus.REFUND_PENDING);
+
+    if (order.telegramPaymentChargeId) {
+      const refund = await this.telegramAdapter.refundStarPayment(
+        user.telegramId,
+        order.telegramPaymentChargeId,
+      );
+      if (refund.ok) {
+        this.transition(order, RedemptionStatus.REFUNDED);
+        const payment = Array.from(this.store.starPayments.values()).find(
+          (p) => p.redemptionId === order.id,
+        );
+        if (payment) {
+          payment.status = 'REFUNDED';
+          payment.refundedAt = new Date().toISOString();
+        }
+      }
+    }
+
+    this.store.pushNotification(
+      user.id,
+      'GIFT_REFUNDED',
+      `Gift Delivery Failed — Funds Protected`,
+      `Your ${order.sparkAmount.toLocaleString()} SPARK has been returned and Stars refund initiated. Ticket: ${order.supportTicketId}.`,
+    );
+
+    this.store.createAuditLog({
+      actorType: 'system',
+      action: 'GIFT_DELIVERY_FAILED_AUTO_REFUND',
+      targetType: 'gift_redemption',
+      targetId: order.id,
+      reason: order.failureReason,
+      after: { status: order.status, supportTicketId: order.supportTicketId },
+    });
+
+    return order;
+  }
+
+  public async cancelWaitingRedemption(userId: string, redemptionId: string) {
+    const order = this.getOrderById(userId, redemptionId);
+    return this.store.withLock(`redeem:order:${order.id}`, async () => {
+      if (order.status !== RedemptionStatus.WAITING_FOR_STARS) {
+        throw new ConflictException('CANNOT_CANCEL_ORDER_IN_CURRENT_STATE');
+      }
+      const cancelCurrency = order.paymentCurrency ?? CurrencyCode.SPARK;
+      const cancelAmount = order.paymentAmount ?? order.sparkAmount;
+      this.transition(order, RedemptionStatus.CANCELLED);
+      await this.ledger.releaseReserved({
+        idempotencyKey: `gift_cancel_release:${order.id}`,
+        userId,
+        currency: cancelCurrency,
+        type: 'GIFT_RELEASE',
+        amount: cancelAmount,
+        source: `escrow:gift:${order.id}`,
+        destination: `wallet:${userId}:${cancelCurrency}`,
+        referenceId: order.id,
+      });
+      const gift = this.store.gifts.get(order.giftId);
+      if (gift && gift.remainingStock !== null) {
+        gift.remainingStock += 1;
+        gift.reservedStock = Math.max(0, gift.reservedStock - 1);
+      }
+      return order;
+    });
+  }
+}

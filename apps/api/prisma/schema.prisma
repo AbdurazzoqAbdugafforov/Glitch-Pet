@@ -1,0 +1,844 @@
+// ============================================================================
+// GLITCH PET — Production PostgreSQL Schema (Prisma ORM)
+// Normalized, indexed, UTC timestamps, immutable double-entry ledger,
+// explicit status enums, foreign keys, unique idempotency constraints.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserStatus {
+  ACTIVE
+  RESTRICTED
+  SUSPENDED
+}
+
+enum LocaleCode {
+  EN
+  UZ
+  RU
+}
+
+enum PetRarity {
+  COMMON
+  UNCOMMON
+  RARE
+  EPIC
+  LEGENDARY
+  MYTHIC
+}
+
+enum CurrencyCode {
+  SPARK
+  DNA
+  GIFT_CREDITS
+}
+
+enum LedgerTxType {
+  TAP_REWARD
+  EXPEDITION_REWARD
+  FEED_PET
+  PET_UPGRADE
+  PET_EVOLUTION
+  MISSION_REWARD
+  AD_REWARD
+  REFERRAL_REWARD
+  BATTLE_REWARD
+  ACHIEVEMENT_REWARD
+  DAILY_STREAK_REWARD
+  GIFT_RESERVE
+  GIFT_CAPTURE
+  GIFT_RELEASE
+  ADMIN_ADJUSTMENT
+}
+
+enum LedgerTxStatus {
+  PENDING
+  COMMITTED
+  REVERSED
+  FAILED
+}
+
+enum MissionType {
+  DAILY
+  WEEKLY
+  SPONSORED
+  SPECIAL_EVENT
+}
+
+enum MissionVerificationMethod {
+  AUTOMATIC_GAME_STATE
+  TELEGRAM_CHANNEL_MEMBER
+  SIGNED_WEBHOOK_CONVERSION
+  MANUAL_REVIEW
+}
+
+enum MissionStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+enum GiftCategory {
+  COMMON
+  RARE
+  EPIC
+  LEGENDARY
+  LIMITED_EDITION
+}
+
+enum GiftFulfillmentMode {
+  TELEGRAM_API
+  MANUAL_FULFILLMENT
+  UNAVAILABLE
+}
+
+enum RedemptionStatus {
+  CREATED
+  WAITING_FOR_STARS
+  PAYMENT_CONFIRMED
+  COINS_RESERVED
+  PROCESSING
+  DELIVERED
+  FAILED
+  REFUND_PENDING
+  REFUNDED
+  CANCELLED
+}
+
+enum StarPaymentStatus {
+  INVOICE_CREATED
+  PRE_CHECKOUT_APPROVED
+  PAID
+  REFUND_PENDING
+  REFUNDED
+  FAILED
+}
+
+enum BattleStatus {
+  COMPLETED
+  CANCELLED
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum FraudStatus {
+  OPEN
+  REVIEWING
+  DISMISSED
+  CONFIRMED
+}
+
+enum AdminRoleCode {
+  SUPER_ADMIN
+  ADMIN
+  MODERATOR
+  FINANCE_MANAGER
+  SUPPORT_AGENT
+}
+
+// ============================================================================
+// 1. USERS, TELEGRAM ACCOUNTS & SESSIONS
+// ============================================================================
+
+model User {
+  id                  String      @id @default(cuid())
+  username            String?     @db.VarChar(64)
+  displayName         String      @db.VarChar(128)
+  avatarUrl           String?     @db.Text
+  locale              LocaleCode  @default(EN)
+  status              UserStatus  @default(ACTIVE)
+  referralCode        String      @unique @db.VarChar(32)
+  referredByUserId    String?
+  onboardingCompleted Boolean     @default(false)
+  loginStreak         Int         @default(1)
+  lastLoginAt         DateTime    @default(now()) @db.Timestamptz(3)
+  totalExpeditions    Int         @default(0)
+  totalCareActions    Int         @default(0)
+  dailyCounters       Json        @default("{}") // { period, careActions, expeditions, battles, battlesWon, eggsHatched, giftCoinsEarned }
+  weeklyCounters      Json        @default("{}")
+  botNotifications    Boolean     @default(true)
+  lastHungerReminderAt DateTime?  @db.Timestamptz(3)
+  riskScore           Int         @default(0)
+  createdAt           DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime    @updatedAt @db.Timestamptz(3)
+
+  telegramAccount     TelegramAccount?
+  sessions            UserSession[]
+  pets                Pet[]
+  wallets             Wallet[]
+  expeditions         Expedition[]
+  missionCompletions  MissionCompletion[]
+  adEvents            AdEvent[]
+  adConversions       AdConversion[]
+  referralsSent       Referral[]          @relation("Referrer")
+  referralReceived    Referral?           @relation("Referee")
+  battleParticipations BattleParticipant[]
+  leaderboardEntries  Leaderboard[]
+  giftRedemptions     GiftRedemption[]
+  starPayments        StarPayment[]
+  notifications       Notification[]
+  achievements        UserAchievement[]
+  fraudEvents         FraudEvent[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([referredByUserId])
+  @@map("users")
+}
+
+model TelegramAccount {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  telegramId     BigInt   @unique
+  username       String?  @db.VarChar(64)
+  firstName      String   @db.VarChar(128)
+  lastName       String?  @db.VarChar(128)
+  languageCode   String?  @db.VarChar(16)
+  isPremium      Boolean  @default(false)
+  lastAuthDate   Int
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("telegram_accounts")
+}
+
+model UserSession {
+  id               String   @id @default(cuid())
+  userId           String
+  refreshTokenHash String   @unique @db.VarChar(128)
+  deviceFingerprint String? @db.VarChar(128)
+  ipAddress        String?  @db.VarChar(64)
+  userAgent        String?  @db.Text
+  revokedAt        DateTime? @db.Timestamptz(3)
+  expiresAt        DateTime @db.Timestamptz(3)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("user_sessions")
+}
+
+// ============================================================================
+// 2. PETS, SPECIES, UPGRADES & ENERGY
+// ============================================================================
+
+model PetSpecies {
+  id                 String    @id @default(cuid())
+  slug               String    @unique @db.VarChar(64)
+  name               String    @db.VarChar(64)
+  lore               String    @db.Text
+  rarity             PetRarity
+  element            String    @db.VarChar(32)
+  baseAttack         Int
+  baseDefense        Int
+  baseSpeed          Int
+  baseGlitchAffinity Int
+  unlockDnaCost      Int       @default(0)
+  maxEvolutionStage  Int       @default(4)
+  skinsJson          Json      @default("[]")
+  createdAt          DateTime  @default(now()) @db.Timestamptz(3)
+
+  pets               Pet[]
+
+  @@map("pet_species")
+}
+
+model Pet {
+  id               String       @id @default(cuid())
+  userId           String
+  speciesId        String
+  nickname         String       @db.VarChar(64)
+  rarity           PetRarity
+  level            Int          @default(1)
+  xp               Int          @default(0)
+  evolutionStage   Int          @default(1)
+  attack           Int
+  defense          Int
+  speed            Int
+  glitchAffinity   Int
+  power            Int
+  activeSkin       String       @default("default") @db.VarChar(64)
+  unlockedSkins    String[]     @default(["default"])
+  isActive         Boolean      @default(false)
+  // Needs snapshot (0..100), projected forward lazily by the server
+  hunger           Float        @default(80)
+  joy              Float        @default(85)
+  energy           Float        @default(100)
+  needsUpdatedAt   DateTime     @default(now()) @db.Timestamptz(3)
+  sleeping         Boolean      @default(false)
+  awayUntil        DateTime?    @db.Timestamptz(3)
+  lastPlayedAt     DateTime?    @db.Timestamptz(3)
+  lastCuddledAt    DateTime?    @db.Timestamptz(3)
+  lastFedAt        DateTime?    @db.Timestamptz(3)
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime     @updatedAt @db.Timestamptz(3)
+
+  user             User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  species          PetSpecies   @relation(fields: [speciesId], references: [id])
+  upgrades         PetUpgrade[]
+  expeditions      Expedition[]
+
+  @@index([userId, isActive])
+  @@map("pets")
+}
+
+model PetUpgrade {
+  id           String   @id @default(cuid())
+  petId        String
+  attribute    String   @db.VarChar(32) // attack | defense | speed | glitchAffinity
+  fromLevel    Int
+  toLevel      Int
+  sparkCost    Int
+  dnaCost      Int      @default(0)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+
+  pet          Pet      @relation(fields: [petId], references: [id], onDelete: Cascade)
+
+  @@index([petId, createdAt])
+  @@map("pet_upgrades")
+}
+
+model Expedition {
+  id             String           @id @default(cuid())
+  userId         String
+  petId          String
+  locationId     String           @db.VarChar(64)
+  status         ExpeditionStatus @default(ACTIVE)
+  seed           String           @db.VarChar(64) // server-only RNG seed, never sent to clients
+  moodAtStart    Int
+  powerAtStart   Int
+  successChance  Float
+  startedAt      DateTime         @default(now()) @db.Timestamptz(3)
+  endsAt         DateTime         @db.Timestamptz(3)
+  claimedAt      DateTime?        @db.Timestamptz(3)
+  returnNotified Boolean          @default(false)
+  result         Json?            // { success, spark, dna, xp, giftCoins, leveledUp, egg }
+
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pet            Pet              @relation(fields: [petId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([status, endsAt, returnNotified])
+  @@index([petId, status])
+  @@map("expeditions")
+}
+
+enum ExpeditionStatus {
+  ACTIVE
+  CLAIMED
+}
+
+// ============================================================================
+// 3. CURRENCIES, WALLETS & IMMUTABLE DOUBLE-ENTRY LEDGER
+// ============================================================================
+
+model Currency {
+  code        CurrencyCode @id
+  name        String       @db.VarChar(64)
+  precision   Int          @default(0)
+  isActive    Boolean      @default(true)
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+
+  wallets     Wallet[]
+
+  @@map("currencies")
+}
+
+model Wallet {
+  id              String       @id @default(cuid())
+  userId          String
+  currencyCode    CurrencyCode
+  available       BigInt       @default(0)
+  reserved        BigInt       @default(0)
+  lifetimeEarned  BigInt       @default(0)
+  lifetimeSpent   BigInt       @default(0)
+  version         Int          @default(1)
+  updatedAt       DateTime     @updatedAt @db.Timestamptz(3)
+
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currency        Currency     @relation(fields: [currencyCode], references: [code])
+  entries         LedgerEntry[]
+
+  @@unique([userId, currencyCode])
+  @@index([currencyCode])
+  @@map("wallets")
+}
+
+model LedgerTransaction {
+  id              String         @id @default(cuid())
+  idempotencyKey  String         @unique @db.VarChar(128)
+  type            LedgerTxType
+  status          LedgerTxStatus @default(COMMITTED)
+  currencyCode    CurrencyCode
+  amount          BigInt
+  source          String         @db.VarChar(128)
+  destination     String         @db.VarChar(128)
+  referenceId     String?        @db.VarChar(128)
+  metadata        Json?
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+
+  entries         LedgerEntry[]
+
+  @@index([type, createdAt])
+  @@index([referenceId])
+  @@map("ledger_transactions")
+}
+
+model LedgerEntry {
+  id              String            @id @default(cuid())
+  transactionId   String
+  walletId        String
+  deltaAvailable  BigInt
+  deltaReserved   BigInt            @default(0)
+  balanceAfter    BigInt
+  createdAt       DateTime          @default(now()) @db.Timestamptz(3)
+
+  transaction     LedgerTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  wallet          Wallet            @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@index([walletId, createdAt])
+  @@index([transactionId])
+  @@map("ledger_entries")
+}
+
+// ============================================================================
+// 4. MISSIONS, SPONSORS & ADVERTISING
+// ============================================================================
+
+model Sponsor {
+  id            String            @id @default(cuid())
+  name          String            @db.VarChar(128)
+  websiteUrl    String?           @db.Text
+  contactEmail  String?           @db.VarChar(128)
+  webhookSecret String?           @db.VarChar(128)
+  isActive      Boolean           @default(true)
+  createdAt     DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime          @updatedAt @db.Timestamptz(3)
+
+  campaigns     SponsorCampaign[]
+
+  @@map("sponsors")
+}
+
+model SponsorCampaign {
+  id                String    @id @default(cuid())
+  sponsorId         String
+  name              String    @db.VarChar(128)
+  budgetUsd         Decimal   @db.Decimal(12, 2)
+  spentUsd          Decimal   @default(0) @db.Decimal(12, 2)
+  maxConversions    Int
+  currentConversions Int      @default(0)
+  startsAt          DateTime  @db.Timestamptz(3)
+  endsAt            DateTime  @db.Timestamptz(3)
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+
+  sponsor           Sponsor   @relation(fields: [sponsorId], references: [id])
+  missions          Mission[]
+
+  @@index([sponsorId, isActive])
+  @@map("sponsor_campaigns")
+}
+
+model Mission {
+  id                 String                    @id @default(cuid())
+  code               String                    @unique @db.VarChar(64)
+  type               MissionType
+  status             MissionStatus             @default(ACTIVE)
+  titleKey           String                    @db.VarChar(128)
+  descriptionKey     String                    @db.VarChar(256)
+  titleFallback      String                    @db.VarChar(128)
+  descriptionFallback String                   @db.Text
+  rewardCurrency     CurrencyCode              @default(SPARK)
+  rewardAmount       Int
+  bonusDna           Int                       @default(0)
+  verificationMethod MissionVerificationMethod
+  verificationConfig Json?
+  maxCompletionsPerUser Int                    @default(1)
+  globalMaxCompletions  Int?
+  currentCompletions Int                       @default(0)
+  sponsorCampaignId  String?
+  startsAt           DateTime?                 @db.Timestamptz(3)
+  endsAt             DateTime?                 @db.Timestamptz(3)
+  createdAt          DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime                  @updatedAt @db.Timestamptz(3)
+
+  sponsorCampaign    SponsorCampaign?          @relation(fields: [sponsorCampaignId], references: [id])
+  completions        MissionCompletion[]
+
+  @@index([type, status])
+  @@map("missions")
+}
+
+model MissionCompletion {
+  id            String   @id @default(cuid())
+  missionId     String
+  userId        String
+  conversionId  String   @unique @db.VarChar(128)
+  verifiedBy    String   @db.VarChar(64)
+  rewardPaid    Int
+  completedAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  mission       Mission  @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, missionId])
+  @@map("mission_completions")
+}
+
+model AdEvent {
+  id                 String   @id @default(cuid())
+  providerId         String   @db.VarChar(64)
+  userId             String
+  impressionId       String   @unique @db.VarChar(128)
+  campaignId         String?  @db.VarChar(128)
+  format             String   @db.VarChar(32) // rewarded_video | offerwall | banner
+  rewardSpark        Int      @default(0)
+  estimatedRevenueUsd Decimal @default(0) @db.Decimal(10, 4)
+  verificationStatus String   @db.VarChar(32) // pending | verified | rejected
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([providerId, verificationStatus])
+  @@map("ad_events")
+}
+
+model AdConversion {
+  id                  String   @id @default(cuid())
+  providerId          String   @db.VarChar(64)
+  userId              String
+  externalConversionId String  @unique @db.VarChar(128)
+  confirmedRevenueUsd Decimal  @db.Decimal(10, 4)
+  rewardSpark         Int
+  rawPayload          Json?
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([providerId, createdAt])
+  @@map("ad_conversions")
+}
+
+// ============================================================================
+// 5. REFERRALS, BATTLES, LEADERBOARDS & ACHIEVEMENTS
+// ============================================================================
+
+model Referral {
+  id               String   @id @default(cuid())
+  referrerId       String
+  refereeId        String   @unique
+  isQualified      Boolean  @default(false)
+  qualifiedAt      DateTime? @db.Timestamptz(3)
+  rewardSparkPaid  Int      @default(0)
+  rewardDnaPaid    Int      @default(0)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+
+  referrer         User     @relation("Referrer", fields: [referrerId], references: [id], onDelete: Cascade)
+  referee          User     @relation("Referee", fields: [refereeId], references: [id], onDelete: Cascade)
+
+  @@index([referrerId, isQualified])
+  @@map("referrals")
+}
+
+model Battle {
+  id           String       @id @default(cuid())
+  seed         String       @db.VarChar(64)
+  status       BattleStatus @default(COMPLETED)
+  winnerUserId String?
+  roundsJson   Json
+  sparkReward  Int
+  dnaReward    Int
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+
+  participants BattleParticipant[]
+
+  @@index([createdAt])
+  @@map("battles")
+}
+
+model BattleParticipant {
+  id          String  @id @default(cuid())
+  battleId    String
+  userId      String
+  petId       String
+  petName     String  @db.VarChar(64)
+  petPower    Int
+  isBot       Boolean @default(false)
+  isWinner    Boolean
+  damageDealt Int
+
+  battle      Battle  @relation(fields: [battleId], references: [id], onDelete: Cascade)
+  user        User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("battle_participants")
+}
+
+model Leaderboard {
+  id        String   @id @default(cuid())
+  season    String   @db.VarChar(32)
+  category  String   @db.VarChar(32) // power | spark | battles | referrals
+  userId    String
+  score     BigInt
+  rank      Int
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([season, category, userId])
+  @@index([season, category, score(sort: Desc)])
+  @@map("leaderboards")
+}
+
+model Achievement {
+  id             String            @id @default(cuid())
+  code           String            @unique @db.VarChar(64)
+  title          String            @db.VarChar(128)
+  description    String            @db.Text
+  rewardSpark    Int
+  rewardDna      Int               @default(0)
+  targetValue    Int
+  metric         String            @db.VarChar(64)
+
+  userAchievements UserAchievement[]
+
+  @@map("achievements")
+}
+
+model UserAchievement {
+  id            String      @id @default(cuid())
+  userId        String
+  achievementId String
+  unlockedAt    DateTime    @default(now()) @db.Timestamptz(3)
+  claimed       Boolean     @default(false)
+
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement   Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, achievementId])
+  @@map("user_achievements")
+}
+
+// ============================================================================
+// 6. TELEGRAM GIFT SHOP, INVENTORY, REDEMPTIONS & STAR PAYMENTS
+// ============================================================================
+
+model Gift {
+  id                  String              @id @default(cuid())
+  slug                String              @unique @db.VarChar(64)
+  telegramGiftId      String?             @db.VarChar(128)
+  name                String              @db.VarChar(128)
+  description         String              @db.Text
+  category            GiftCategory
+  imageKey            String              @db.VarChar(128)
+  sparkPrice          Int
+  starsCommission     Int                 @default(25)
+  procurementCostStars Int                @default(15)
+  fulfillmentMode     GiftFulfillmentMode @default(TELEGRAM_API)
+  isEnabled           Boolean             @default(true)
+  createdAt           DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime            @updatedAt @db.Timestamptz(3)
+
+  inventory           GiftInventory?
+  redemptions         GiftRedemption[]
+
+  @@index([category, isEnabled])
+  @@map("gifts")
+}
+
+model GiftInventory {
+  id             String   @id @default(cuid())
+  giftId         String   @unique
+  totalStock     Int?     // null = unlimited
+  remainingStock Int?
+  reservedStock  Int      @default(0)
+  updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  gift           Gift     @relation(fields: [giftId], references: [id], onDelete: Cascade)
+
+  @@map("gift_inventory")
+}
+
+model GiftRedemption {
+  id                  String           @id @default(cuid())
+  idempotencyKey      String           @unique @db.VarChar(128)
+  userId              String
+  giftId              String
+  status              RedemptionStatus @default(CREATED)
+  sparkAmount         Int
+  starsCommission     Int
+  invoiceUrl          String?          @db.Text
+  telegramDeliveryRef String?          @db.VarChar(128)
+  failureReason       String?          @db.Text
+  supportTicketId     String?          @db.VarChar(64)
+  isSandbox           Boolean          @default(false)
+  createdAt           DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime         @updatedAt @db.Timestamptz(3)
+
+  user                User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  gift                Gift             @relation(fields: [giftId], references: [id], onDelete: Restrict)
+  starPayment         StarPayment?
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@map("gift_redemptions")
+}
+
+model StarPayment {
+  id                       String            @id @default(cuid())
+  redemptionId             String            @unique
+  userId                   String
+  telegramPaymentChargeId  String?           @unique @db.VarChar(128)
+  providerPaymentChargeId  String?           @db.VarChar(128)
+  invoicePayload           String            @unique @db.VarChar(128)
+  starsAmount              Int
+  currency                 String            @default("XTR") @db.VarChar(8)
+  status                   StarPaymentStatus @default(INVOICE_CREATED)
+  paidAt                   DateTime?         @db.Timestamptz(3)
+  refundedAt               DateTime?         @db.Timestamptz(3)
+  createdAt                DateTime          @default(now()) @db.Timestamptz(3)
+
+  redemption               GiftRedemption    @relation(fields: [redemptionId], references: [id], onDelete: Restrict)
+  user                     User              @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, status])
+  @@map("star_payments")
+}
+
+// ============================================================================
+// 7. NOTIFICATIONS, ADMIN RBAC, AUDIT LOGS, SETTINGS & FRAUD
+// ============================================================================
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String    @db.VarChar(64)
+  title     String    @db.VarChar(128)
+  body      String    @db.Text
+  isRead    Boolean   @default(false)
+  metadata  Json?
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@map("notifications")
+}
+
+model AdminRole {
+  id          String            @id @default(cuid())
+  code        AdminRoleCode     @unique
+  name        String            @db.VarChar(64)
+  description String            @db.Text
+
+  permissions AdminPermission[]
+  admins      AdminUser[]
+
+  @@map("admin_roles")
+}
+
+model AdminPermission {
+  id     String    @id @default(cuid())
+  roleId String
+  code   String    @db.VarChar(64)
+
+  role   AdminRole @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, code])
+  @@map("admin_permissions")
+}
+
+model AdminUser {
+  id               String     @id @default(cuid())
+  email            String     @unique @db.VarChar(128)
+  name             String     @db.VarChar(128)
+  passwordHash     String     @db.Text // Argon2id
+  roleId           String
+  mfaEnabled       Boolean    @default(false)
+  mfaSecret        String?    @db.Text
+  isActive         Boolean    @default(true)
+  failedLoginCount Int        @default(0)
+  lockedUntil      DateTime?  @db.Timestamptz(3)
+  lastLoginAt      DateTime?  @db.Timestamptz(3)
+  createdAt        DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime   @updatedAt @db.Timestamptz(3)
+
+  role             AdminRole  @relation(fields: [roleId], references: [id])
+  auditLogs        AuditLog[]
+
+  @@map("admin_users")
+}
+
+model AuditLog {
+  id          String     @id @default(cuid())
+  adminUserId String?
+  actorType   String     @db.VarChar(32) // admin | system | webhook
+  action      String     @db.VarChar(128)
+  targetType  String     @db.VarChar(64)
+  targetId    String?    @db.VarChar(128)
+  reason      String?    @db.Text
+  beforeJson  Json?
+  afterJson   Json?
+  ipAddress   String?    @db.VarChar(64)
+  userAgent   String?    @db.Text
+  createdAt   DateTime   @default(now()) @db.Timestamptz(3)
+
+  adminUser   AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([action, createdAt])
+  @@index([adminUserId, createdAt])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  id        String   @id @default(cuid())
+  key       String   @db.VarChar(128)
+  version   Int      @default(1)
+  valueJson Json
+  updatedBy String   @db.VarChar(128)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([key, version])
+  @@index([key, version(sort: Desc)])
+  @@map("system_settings")
+}
+
+model FraudEvent {
+  id        String        @id @default(cuid())
+  userId    String
+  signal    String        @db.VarChar(64)
+  severity  FraudSeverity
+  status    FraudStatus   @default(OPEN)
+  details   Json
+  reviewedBy String?      @db.VarChar(128)
+  reviewedAt DateTime?    @db.Timestamptz(3)
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([severity, status])
+  @@map("fraud_events")
+}

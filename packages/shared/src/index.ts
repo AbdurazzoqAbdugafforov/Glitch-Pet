@@ -1,0 +1,542 @@
+import { z } from 'zod';
+
+// ============================================================================
+// CORE ENUMS
+// ============================================================================
+
+export enum CurrencyCode {
+  SPARK = 'SPARK',
+  DNA = 'DNA',
+  GIFT_CREDITS = 'GIFT_CREDITS',
+}
+
+export enum PetRarity {
+  COMMON = 'COMMON',
+  UNCOMMON = 'UNCOMMON',
+  RARE = 'RARE',
+  EPIC = 'EPIC',
+  LEGENDARY = 'LEGENDARY',
+  MYTHIC = 'MYTHIC',
+}
+
+export enum GiftCategory {
+  COMMON = 'COMMON',
+  RARE = 'RARE',
+  EPIC = 'EPIC',
+  LEGENDARY = 'LEGENDARY',
+  LIMITED_EDITION = 'LIMITED_EDITION',
+}
+
+export enum GiftFulfillmentMode {
+  TELEGRAM_API = 'TELEGRAM_API',
+  MANUAL_FULFILLMENT = 'MANUAL_FULFILLMENT',
+  UNAVAILABLE = 'UNAVAILABLE',
+}
+
+export enum RedemptionStatus {
+  CREATED = 'CREATED',
+  WAITING_FOR_STARS = 'WAITING_FOR_STARS',
+  PAYMENT_CONFIRMED = 'PAYMENT_CONFIRMED',
+  COINS_RESERVED = 'COINS_RESERVED',
+  PROCESSING = 'PROCESSING',
+  DELIVERED = 'DELIVERED',
+  FAILED = 'FAILED',
+  REFUND_PENDING = 'REFUND_PENDING',
+  REFUNDED = 'REFUNDED',
+  CANCELLED = 'CANCELLED',
+}
+
+export enum MissionType {
+  DAILY = 'DAILY',
+  WEEKLY = 'WEEKLY',
+  SPONSORED = 'SPONSORED',
+  SPECIAL_EVENT = 'SPECIAL_EVENT',
+}
+
+export enum MissionVerificationMethod {
+  AUTOMATIC_GAME_STATE = 'AUTOMATIC_GAME_STATE',
+  TELEGRAM_CHANNEL_MEMBER = 'TELEGRAM_CHANNEL_MEMBER',
+  SIGNED_WEBHOOK_CONVERSION = 'SIGNED_WEBHOOK_CONVERSION',
+  MANUAL_REVIEW = 'MANUAL_REVIEW',
+}
+
+export enum AdminRoleCode {
+  SUPER_ADMIN = 'SUPER_ADMIN',
+  ADMIN = 'ADMIN',
+  MODERATOR = 'MODERATOR',
+  FINANCE_MANAGER = 'FINANCE_MANAGER',
+  SUPPORT_AGENT = 'SUPPORT_AGENT',
+}
+
+export enum UserStatus {
+  ACTIVE = 'ACTIVE',
+  RESTRICTED = 'RESTRICTED',
+  SUSPENDED = 'SUSPENDED',
+}
+
+export enum LocaleCode {
+  EN = 'en',
+  UZ = 'uz',
+  RU = 'ru',
+}
+
+export enum FraudSeverity {
+  LOW = 'LOW',
+  MEDIUM = 'MEDIUM',
+  HIGH = 'HIGH',
+  CRITICAL = 'CRITICAL',
+}
+
+// ============================================================================
+// REDEMPTION STATE MACHINE — STRICT TRANSITION TABLE
+// ============================================================================
+
+export const REDEMPTION_TRANSITIONS: Record<RedemptionStatus, RedemptionStatus[]> = {
+  [RedemptionStatus.CREATED]: [
+    RedemptionStatus.WAITING_FOR_STARS,
+    RedemptionStatus.CANCELLED,
+    RedemptionStatus.FAILED,
+  ],
+  [RedemptionStatus.WAITING_FOR_STARS]: [
+    RedemptionStatus.PAYMENT_CONFIRMED,
+    RedemptionStatus.CANCELLED,
+    RedemptionStatus.FAILED,
+  ],
+  [RedemptionStatus.PAYMENT_CONFIRMED]: [
+    RedemptionStatus.COINS_RESERVED,
+    RedemptionStatus.REFUND_PENDING,
+    RedemptionStatus.FAILED,
+  ],
+  [RedemptionStatus.COINS_RESERVED]: [
+    RedemptionStatus.PROCESSING,
+    RedemptionStatus.REFUND_PENDING,
+    RedemptionStatus.FAILED,
+  ],
+  [RedemptionStatus.PROCESSING]: [
+    RedemptionStatus.DELIVERED,
+    RedemptionStatus.FAILED,
+    RedemptionStatus.REFUND_PENDING,
+  ],
+  [RedemptionStatus.DELIVERED]: [],
+  [RedemptionStatus.FAILED]: [
+    RedemptionStatus.PROCESSING,
+    RedemptionStatus.REFUND_PENDING,
+  ],
+  [RedemptionStatus.REFUND_PENDING]: [RedemptionStatus.REFUNDED, RedemptionStatus.FAILED],
+  [RedemptionStatus.REFUNDED]: [],
+  [RedemptionStatus.CANCELLED]: [],
+};
+
+export function canTransitionRedemption(
+  from: RedemptionStatus,
+  to: RedemptionStatus,
+): boolean {
+  return REDEMPTION_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+// ============================================================================
+// RBAC PERMISSIONS
+// ============================================================================
+
+export type AdminPermissionCode =
+  | 'dashboard:read'
+  | 'users:read'
+  | 'users:moderate'
+  | 'economy:read'
+  | 'economy:write'
+  | 'ledger:read'
+  | 'ledger:adjust'
+  | 'missions:read'
+  | 'missions:write'
+  | 'sponsors:read'
+  | 'sponsors:write'
+  | 'gifts:read'
+  | 'gifts:write'
+  | 'gifts:fulfill'
+  | 'payments:read'
+  | 'payments:refund'
+  | 'fraud:read'
+  | 'fraud:resolve'
+  | 'analytics:read'
+  | 'roles:read'
+  | 'roles:write'
+  | 'audit:read'
+  | 'settings:read'
+  | 'settings:write';
+
+export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermissionCode[]> = {
+  [AdminRoleCode.SUPER_ADMIN]: [
+    'dashboard:read', 'users:read', 'users:moderate',
+    'economy:read', 'economy:write', 'ledger:read', 'ledger:adjust',
+    'missions:read', 'missions:write', 'sponsors:read', 'sponsors:write',
+    'gifts:read', 'gifts:write', 'gifts:fulfill',
+    'payments:read', 'payments:refund',
+    'fraud:read', 'fraud:resolve', 'analytics:read',
+    'roles:read', 'roles:write', 'audit:read', 'settings:read', 'settings:write',
+  ],
+  [AdminRoleCode.ADMIN]: [
+    'dashboard:read', 'users:read', 'users:moderate',
+    'economy:read', 'economy:write', 'ledger:read',
+    'missions:read', 'missions:write', 'sponsors:read', 'sponsors:write',
+    'gifts:read', 'gifts:write', 'gifts:fulfill',
+    'payments:read', 'fraud:read', 'fraud:resolve',
+    'analytics:read', 'audit:read', 'settings:read',
+  ],
+  [AdminRoleCode.MODERATOR]: [
+    'dashboard:read', 'users:read', 'users:moderate',
+    'missions:read', 'fraud:read', 'fraud:resolve', 'audit:read',
+  ],
+  [AdminRoleCode.FINANCE_MANAGER]: [
+    'dashboard:read', 'users:read', 'economy:read',
+    'ledger:read', 'ledger:adjust', 'gifts:read', 'gifts:fulfill',
+    'payments:read', 'payments:refund', 'analytics:read', 'audit:read',
+  ],
+  [AdminRoleCode.SUPPORT_AGENT]: [
+    'dashboard:read', 'users:read', 'ledger:read',
+    'gifts:read', 'payments:read', 'fraud:read',
+  ],
+};
+// ============================================================================
+// ECONOMY & GAMEPLAY CONFIGURATION (v3 — Care + Expedition loop)
+// ============================================================================
+
+export interface EconomyConfig {
+  version: number;
+  // --- Pet care (needs are 0..100, decay/regen per real hour) ---
+  hungerDecayPerHour: number;
+  joyDecayPerHour: number;
+  energyRegenPerHour: number;
+  sleepEnergyRegenPerHour: number;
+  feedCostSpark: number;
+  feedHungerGain: number;
+  feedXpGain: number;
+  playJoyGain: number;
+  playEnergyCost: number;
+  playXpGain: number;
+  playCooldownSec: number;
+  cuddleJoyGain: number;
+  cuddleCooldownSec: number;
+  minMoodToEvolve: number;
+  // --- Progression ---
+  upgradeBaseCostSpark: number;
+  upgradeCostMultiplier: number;
+  evolutionBaseCostDna: number;
+  // --- Expeditions ---
+  expeditionRewardMultiplier: number;
+  dailyGiftCoinExpeditionCap: number;
+  // --- Arena ---
+  battleWinSpark: number;
+  battleWinDna: number;
+  battleLossSpark: number;
+  // --- Referrals ---
+  referralRewardSpark: number;
+  referralRewardDna: number;
+  referralQualifyingExpeditions: number;
+  // --- Monetization ---
+  defaultStarsCommission: number;
+  adRewardSpark: number;
+  adRewardGiftCoins: number;
+  dailyAdWatchLimit: number;
+  maxGiftCoinEggDrop: number;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export const DEFAULT_ECONOMY_CONFIG: EconomyConfig = {
+  version: 2,
+  hungerDecayPerHour: 6,
+  joyDecayPerHour: 5,
+  energyRegenPerHour: 6,
+  sleepEnergyRegenPerHour: 18,
+  feedCostSpark: 60,
+  feedHungerGain: 35,
+  feedXpGain: 25,
+  playJoyGain: 25,
+  playEnergyCost: 12,
+  playXpGain: 20,
+  playCooldownSec: 20 * 60,
+  cuddleJoyGain: 6,
+  cuddleCooldownSec: 3 * 60,
+  minMoodToEvolve: 60,
+  upgradeBaseCostSpark: 250,
+  upgradeCostMultiplier: 1.48,
+  evolutionBaseCostDna: 50,
+  expeditionRewardMultiplier: 1,
+  dailyGiftCoinExpeditionCap: 3,
+  battleWinSpark: 320,
+  battleWinDna: 8,
+  battleLossSpark: 60,
+  referralRewardSpark: 1500,
+  referralRewardDna: 20,
+  referralQualifyingExpeditions: 1,
+  defaultStarsCommission: 25,
+  adRewardSpark: 350,
+  adRewardGiftCoins: 0,
+  dailyAdWatchLimit: 5,
+  maxGiftCoinEggDrop: 3,
+  updatedAt: new Date().toISOString(),
+  updatedBy: 'system',
+};
+
+// ============================================================================
+// PET NEEDS — PURE, LOSSLESS, SERVER-AUTHORITATIVE
+// ============================================================================
+
+export interface PetNeedsState {
+  hunger: number; // 100 = full belly
+  joy: number; // 100 = ecstatic
+  energy: number; // 100 = fully rested
+  needsUpdatedMs: number;
+  sleeping: boolean;
+  /** Pet is away on an expedition until this time; no energy regen while away. */
+  awayUntilMs: number;
+}
+
+export type MoodLabel = 'ecstatic' | 'happy' | 'okay' | 'sad' | 'miserable';
+
+/** Below this hunger level the pet gets grumpy and joy drains twice as fast. */
+export const HUNGRY_THRESHOLD = 25;
+
+const clampNeed = (v: number) => Math.min(100, Math.max(0, v));
+
+/**
+ * Projects a pet's needs forward to `nowMs`. Linear decay is exact, so the
+ * server only has to persist a snapshot whenever something changes.
+ */
+export function projectPetNeeds(
+  state: PetNeedsState,
+  eco: Pick<
+    EconomyConfig,
+    'hungerDecayPerHour' | 'joyDecayPerHour' | 'energyRegenPerHour' | 'sleepEnergyRegenPerHour'
+  >,
+  nowMs: number,
+): { hunger: number; joy: number; energy: number } {
+  const elapsedH = Math.max(0, nowMs - state.needsUpdatedMs) / 3_600_000;
+
+  const hungerRate = state.sleeping ? eco.hungerDecayPerHour * 0.5 : eco.hungerDecayPerHour;
+  const hunger = clampNeed(state.hunger - hungerRate * elapsedH);
+
+  // Joy drains normally until the pet becomes hungry, then twice as fast.
+  const joyRate = state.sleeping ? 0 : eco.joyDecayPerHour;
+  const hoursUntilHungry =
+    hungerRate > 0 ? Math.max(0, (state.hunger - HUNGRY_THRESHOLD) / hungerRate) : Infinity;
+  const calmH = Math.min(elapsedH, hoursUntilHungry);
+  const grumpyH = elapsedH - calmH;
+  const joy = clampNeed(state.joy - joyRate * calmH - joyRate * 2 * grumpyH);
+
+  // Energy only regenerates while the pet is at home.
+  const regenFromMs = Math.max(state.needsUpdatedMs, state.awayUntilMs || 0);
+  const regenH = Math.max(0, nowMs - regenFromMs) / 3_600_000;
+  const regenRate = state.sleeping ? eco.sleepEnergyRegenPerHour : eco.energyRegenPerHour;
+  const energy = clampNeed(state.energy + regenRate * regenH);
+
+  return { hunger, joy, energy };
+}
+
+export function calculateMood(needs: { hunger: number; joy: number; energy: number }): number {
+  return Math.round(needs.hunger * 0.4 + needs.joy * 0.35 + needs.energy * 0.25);
+}
+
+// ============================================================================
+// LEAGUES (Bronze -> Silver -> Gold -> Platinum -> Diamond -> Legend)
+// ============================================================================
+
+export interface LeagueTier {
+  id: 'bronze' | 'silver' | 'gold' | 'platinum' | 'diamond' | 'legend';
+  name: string;
+  minLevel: number;
+  tapPower: number;
+  color: string;
+}
+
+export const LEAGUES: LeagueTier[] = [
+  { id: 'bronze', name: 'Bronze', minLevel: 1, tapPower: 1, color: '#F59E0B' },
+  { id: 'silver', name: 'Silver', minLevel: 4, tapPower: 2, color: '#CBD5E1' },
+  { id: 'gold', name: 'Gold', minLevel: 8, tapPower: 3, color: '#FFD54F' },
+  { id: 'platinum', name: 'Platinum', minLevel: 15, tapPower: 5, color: '#E2E8F0' },
+  { id: 'diamond', name: 'Diamond', minLevel: 25, tapPower: 8, color: '#7DD3FC' },
+  { id: 'legend', name: 'Legend', minLevel: 40, tapPower: 12, color: '#C084FC' },
+];
+
+export function getLeagueForLevel(level: number): LeagueTier {
+  let current = LEAGUES[0];
+  for (const tier of LEAGUES) {
+    if (level >= tier.minLevel) current = tier;
+  }
+  return current;
+}
+
+export function getNextLeagueForLevel(level: number): LeagueTier | null {
+  return LEAGUES.find((tier) => tier.minLevel > level) ?? null;
+}
+
+export function moodLabel(mood: number): MoodLabel {
+  if (mood >= 85) return 'ecstatic';
+  if (mood >= 65) return 'happy';
+  if (mood >= 40) return 'okay';
+  if (mood >= 20) return 'sad';
+  return 'miserable';
+}
+
+/** Happy pets bring home more loot: 0.6x (miserable) … 1.2x (ecstatic). */
+export function moodRewardMultiplier(mood: number): number {
+  return Number((0.6 + 0.6 * (Math.min(100, Math.max(0, mood)) / 100)).toFixed(3));
+}
+
+// ============================================================================
+// EXPEDITIONS
+// ============================================================================
+
+export type EggTier = 'COMMON' | 'RARE' | 'MYTHIC';
+
+export interface ExpeditionLocation {
+  id: string;
+  name: string;
+  durationSec: number;
+  minLevel: number;
+  energyCost: number;
+  /** Pet power at which the base success chance is reached. */
+  difficulty: number;
+  sparkRange: [number, number];
+  dnaRange: [number, number];
+  xp: number;
+  giftCoinChance: number;
+  giftCoinMax: number;
+  eggChance: number;
+  eggTier: EggTier;
+}
+
+export const EXPEDITION_LOCATIONS: ExpeditionLocation[] = [
+  {
+    id: 'sunny-meadow',
+    name: 'Sunny Meadow',
+    durationSec: 30 * 60,
+    minLevel: 1,
+    energyCost: 20,
+    difficulty: 150,
+    sparkRange: [140, 220],
+    dnaRange: [1, 2],
+    xp: 45,
+    giftCoinChance: 0,
+    giftCoinMax: 0,
+    eggChance: 0.03,
+    eggTier: 'COMMON',
+  },
+  {
+    id: 'whisper-woods',
+    name: 'Whisper Woods',
+    durationSec: 2 * 3600,
+    minLevel: 3,
+    energyCost: 35,
+    difficulty: 230,
+    sparkRange: [520, 780],
+    dnaRange: [3, 6],
+    xp: 150,
+    giftCoinChance: 0.05,
+    giftCoinMax: 1,
+    eggChance: 0.07,
+    eggTier: 'COMMON',
+  },
+  {
+    id: 'crystal-caves',
+    name: 'Crystal Caves',
+    durationSec: 4 * 3600,
+    minLevel: 6,
+    energyCost: 50,
+    difficulty: 330,
+    sparkRange: [1100, 1600],
+    dnaRange: [8, 13],
+    xp: 320,
+    giftCoinChance: 0.12,
+    giftCoinMax: 1,
+    eggChance: 0.1,
+    eggTier: 'RARE',
+  },
+  {
+    id: 'neon-ruins',
+    name: 'Neon Ruins',
+    durationSec: 8 * 3600,
+    minLevel: 10,
+    energyCost: 65,
+    difficulty: 480,
+    sparkRange: [2400, 3400],
+    dnaRange: [18, 28],
+    xp: 700,
+    giftCoinChance: 0.22,
+    giftCoinMax: 2,
+    eggChance: 0.14,
+    eggTier: 'RARE',
+  },
+];
+
+export function expeditionSuccessChance(power: number, difficulty: number, mood: number): number {
+  const raw = 0.6 + (power / Math.max(1, difficulty) - 1) * 0.7 + (mood - 50) / 400;
+  return Number(Math.min(0.97, Math.max(0.25, raw)).toFixed(3));
+}
+
+export function xpRequiredForLevel(level: number): number {
+  return Math.floor(100 * Math.pow(level, 1.55));
+}
+
+export function upgradeCostForLevel(
+  level: number,
+  baseCost: number,
+  multiplier: number,
+): number {
+  return Math.floor(baseCost * Math.pow(multiplier, Math.max(0, level - 1)));
+}
+
+export function calculatePetPower(params: {
+  level: number;
+  evolutionStage: number;
+  rarity: PetRarity;
+  attack: number;
+  defense: number;
+  speed: number;
+  glitchAffinity: number;
+}): number {
+  const rarityMult: Record<PetRarity, number> = {
+    [PetRarity.COMMON]: 1.0,
+    [PetRarity.UNCOMMON]: 1.15,
+    [PetRarity.RARE]: 1.32,
+    [PetRarity.EPIC]: 1.55,
+    [PetRarity.LEGENDARY]: 1.85,
+    [PetRarity.MYTHIC]: 2.25,
+  };
+  const raw =
+    params.attack * 2.2 +
+    params.defense * 1.8 +
+    params.speed * 1.5 +
+    params.glitchAffinity * 2.0 +
+    params.level * 12 +
+    params.evolutionStage * 45;
+  return Math.round(raw * rarityMult[params.rarity]);
+}
+
+// ============================================================================
+// ZOD VALIDATION SCHEMAS
+// ============================================================================
+
+export const StartExpeditionSchema = z.object({
+  petId: z.string().min(1),
+  locationId: z.string().min(1),
+});
+
+export const RedeemGiftRequestSchema = z.object({
+  giftId: z.string().min(1),
+  idempotencyKey: z.string().min(8).max(128),
+  acceptStarsCommission: z.literal(true),
+  paymentCurrency: z.literal('GIFT_CREDITS').optional().default('GIFT_CREDITS'),
+});
+
+export const RenamePetRequestSchema = z.object({
+  nickname: z.string().trim().min(2).max(24),
+});
+
+export const AdminBalanceAdjustSchema = z.object({
+  userId: z.string().min(1),
+  currency: z.nativeEnum(CurrencyCode),
+  amount: z.number().int().refine((v) => v !== 0, 'Amount cannot be zero'),
+  reason: z.string().min(6).max(500),
+  idempotencyKey: z.string().min(8).max(128),
+});

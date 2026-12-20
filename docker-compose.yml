@@ -1,0 +1,106 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: glitchpet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: glitchpet
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-glitchpet_dev_pass}
+      POSTGRES_DB: glitchpet
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U glitchpet -d glitchpet"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: glitchpet-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: glitchpet-api
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      STORAGE_DRIVER: postgres
+      DATABASE_URL: postgresql://glitchpet:${POSTGRES_PASSWORD:-glitchpet_dev_pass}@postgres:5432/glitchpet?schema=public
+      REDIS_URL: redis://redis:6379
+    # Reached through Caddy only; 127.0.0.1 lets you curl it from the server itself.
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  mini-app:
+    build:
+      context: .
+      dockerfile: apps/mini-app/Dockerfile
+    container_name: glitchpet-mini-app
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      - api
+
+  admin:
+    build:
+      context: .
+      dockerfile: apps/admin/Dockerfile
+    container_name: glitchpet-admin
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      - api
+
+  # HTTPS front door: gets and renews Let's Encrypt certificates on its own.
+  caddy:
+    image: caddy:2-alpine
+    container_name: glitchpet-caddy
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?set ADMIN_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - api
+      - mini-app
+      - admin
+
+volumes:
+  pg_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

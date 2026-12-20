@@ -1,0 +1,50 @@
+# Render Blueprint: one web service runs the API, the Telegram bot webhook,
+# the Mini App (/) and the admin console (/admin/). Database: Neon (DATABASE_URL).
+# Render → New → Blueprint → pick this repo. Values marked sync: false are asked for once.
+services:
+  - type: web
+    name: glitchpet
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile.render
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SANDBOX_MODE
+        value: "false"
+      - key: GIFT_PROVIDER_MODE
+        value: telegram
+      - key: STORAGE_DRIVER
+        value: postgres
+      - key: BOT_REMINDERS
+        value: "true"
+      - key: DEFAULT_STARS_COMMISSION
+        value: "25"
+      - key: JWT_ACCESS_TTL
+        value: 15m
+      - key: JWT_REFRESH_TTL
+        value: 30d
+      - key: INIT_DATA_MAX_AGE_SECONDS
+        value: "3600"
+      # Random secrets made by Render
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
+      # Asked for when the Blueprint is created
+      - key: DATABASE_URL
+        sync: false # Neon connection string (…?sslmode=require)
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_BOT_USERNAME
+        sync: false # without @
+      - key: SEED_SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SEED_SUPER_ADMIN_PASSWORD
+        sync: false # 12+ characters, your own

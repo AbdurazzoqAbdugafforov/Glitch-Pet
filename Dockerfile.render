@@ -1,0 +1,32 @@
+# One image for one-service hosting (Render): API + Telegram bot + Mini App (/) + admin (/admin/).
+FROM node:22-alpine AS builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY packages/shared/package.json ./packages/shared/
+COPY apps/api/package.json ./apps/api/
+COPY apps/mini-app/package.json ./apps/mini-app/
+COPY apps/admin/package.json ./apps/admin/
+RUN npm ci
+COPY packages/shared ./packages/shared
+COPY apps ./apps
+RUN npm run build --workspace=@glitch-pet/shared \
+ && npm run build --workspace=@glitch-pet/api \
+ && npm run build --workspace=@glitch-pet/mini-app \
+ && ADMIN_BASE=/admin/ npm run build --workspace=@glitch-pet/admin \
+ && npm prune --omit=dev
+
+FROM node:22-alpine
+WORKDIR /app
+ENV NODE_ENV=production \
+    STORAGE_DRIVER=postgres \
+    STATIC_ROOT=/app/public
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
+COPY --from=builder /app/packages/shared/package.json ./packages/shared/package.json
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
+COPY --from=builder /app/apps/api/scripts ./apps/api/scripts
+COPY --from=builder /app/apps/mini-app/dist ./public/app
+COPY --from=builder /app/apps/admin/dist ./public/admin
+EXPOSE 10000
+CMD ["node", "apps/api/dist/main.js"]

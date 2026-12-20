@@ -1,0 +1,26 @@
+{
+  "name": "glitch-pet-ecosystem",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GLITCH PET — Production-grade Telegram Mini App Play-to-Earn Collectible Game Ecosystem",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,app,admin -c cyan,magenta,green \"npm run dev --workspace=@glitch-pet/api\" \"npm run dev --workspace=@glitch-pet/mini-app\" \"npm run dev --workspace=@glitch-pet/admin\"",
+    "dev:api": "npm run dev --workspace=@glitch-pet/api",
+    "dev:app": "npm run dev --workspace=@glitch-pet/mini-app",
+    "dev:admin": "npm run dev --workspace=@glitch-pet/admin",
+    "build": "npm run build --workspace=@glitch-pet/shared && npm run build --workspace=@glitch-pet/api && npm run build --workspace=@glitch-pet/mini-app && npm run build --workspace=@glitch-pet/admin",
+    "test": "npm run test --workspace=@glitch-pet/api",
+    "db:generate": "npm run db:generate --workspace=@glitch-pet/api",
+    "db:migrate": "npm run db:migrate --workspace=@glitch-pet/api",
+    "db:seed": "npm run db:seed --workspace=@glitch-pet/api",
+    "typecheck": "npm run typecheck --workspace=@glitch-pet/shared && npm run typecheck --workspace=@glitch-pet/api && npm run typecheck --workspace=@glitch-pet/mini-app && npm run typecheck --workspace=@glitch-pet/admin"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  }
+}

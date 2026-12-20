@@ -1,0 +1,41 @@
+{
+  "name": "@glitch-pet/api",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "tsc -p tsconfig.json && node --watch-path=dist dist/main.js",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:seed": "tsx prisma/seed.ts"
+  },
+  "dependencies": {
+    "@glitch-pet/shared": "*",
+    "@nestjs/common": "^11.0.10",
+    "@nestjs/core": "^11.0.10",
+    "@nestjs/jwt": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.10",
+    "@noble/hashes": "^1.7.1",
+    "@prisma/client": "^6.4.1",
+    "bullmq": "^5.40.3",
+    "express": "^5.2.1",
+    "helmet": "^8.0.0",
+    "ioredis": "^5.5.0",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.13.4",
+    "@types/pg": "^8.23.1",
+    "prisma": "^6.4.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}

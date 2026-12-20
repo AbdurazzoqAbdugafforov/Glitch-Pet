@@ -1,0 +1,190 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: #ffffff;
+  background: #000000;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:focus-visible {
+  outline: 2px solid #ffb800;
+  outline-offset: 2px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+/* Numbers: heavy, tight, tabular so counters don't jitter */
+.num {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+/* Signature Notcoin radial golden backdrop */
+.notcoin-bg {
+  background:
+    radial-gradient(ellipse 85% 48% at 50% 34%, rgba(255, 176, 0, 0.22) 0%, rgba(255, 130, 0, 0.08) 42%, rgba(0, 0, 0, 0) 75%),
+    radial-gradient(ellipse 90% 35% at 50% 100%, rgba(255, 165, 0, 0.14) 0%, rgba(0, 0, 0, 0) 70%),
+    #000000;
+}
+
+.notcoin-bg-subtle {
+  background:
+    radial-gradient(ellipse 90% 40% at 50% 0%, rgba(255, 176, 0, 0.12) 0%, rgba(0, 0, 0, 0) 68%),
+    #000000;
+}
+
+@layer components {
+  /* Notcoin frosted glass card */
+  .card {
+    @apply rounded-[20px] border border-white/[0.08] bg-white/[0.06] backdrop-blur-md;
+  }
+
+  .card-solid {
+    @apply rounded-[20px] border border-white/[0.08] bg-[#141416];
+  }
+
+  /* Notcoin floating glass dock */
+  .notcoin-dock {
+    @apply rounded-[22px] border border-white/[0.12] bg-[#18181b]/85 shadow-[0_12px_40px_rgba(0,0,0,0.75)] backdrop-blur-xl;
+  }
+
+  /* Notcoin button system: vibrant metallic gold for primary CTAs, frosted glass for secondary */
+  .btn {
+    @apply relative inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-2xl px-4 py-3 text-[14px] font-bold leading-none transition-[transform,opacity,filter] duration-100 select-none disabled:cursor-not-allowed disabled:opacity-35;
+  }
+  .btn:not(:disabled):active {
+    transform: scale(0.96);
+    filter: brightness(0.92);
+  }
+  .btn-green,
+  .btn-yellow,
+  .btn-orange,
+  .btn-pink,
+  .btn-purple,
+  .btn-gold {
+    background: linear-gradient(180deg, #ffe270 0%, #ffb800 55%, #f09500 100%);
+    color: #161000;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 6px 20px -6px rgba(255, 184, 0, 0.45);
+  }
+  .btn-blue {
+    @apply border border-white/[0.12] bg-white/[0.12] text-white backdrop-blur-md;
+  }
+  .btn-white {
+    @apply border border-white/[0.1] bg-white/[0.08] text-white backdrop-blur-md;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold;
+  }
+
+  .field {
+    @apply rounded-xl border border-white/[0.1] bg-white/[0.07] px-3 py-2.5 font-semibold text-white outline-none placeholder:text-ink-faint focus:border-gold/60 focus:ring-1 focus:ring-gold/40;
+  }
+}
+
+/* 3D Notcoin metallic coin medallion */
+.notcoin-coin {
+  background: radial-gradient(circle at 32% 24%, #fff1a8 0%, #ffd046 28%, #f59e0b 68%, #b45309 100%);
+  box-shadow:
+    inset 0 3px 6px rgba(255, 255, 255, 0.7),
+    inset 0 -8px 16px rgba(120, 53, 15, 0.65),
+    0 0 0 4px rgba(255, 214, 70, 0.25),
+    0 20px 60px -10px rgba(255, 184, 0, 0.5),
+    0 12px 30px rgba(0, 0, 0, 0.8);
+}
+
+.notcoin-coin-inner {
+  background: radial-gradient(circle at 50% 35%, #241c0d 0%, #120e07 65%, #090704 100%);
+  box-shadow:
+    inset 0 6px 18px rgba(0, 0, 0, 0.85),
+    inset 0 -2px 8px rgba(255, 208, 70, 0.35),
+    0 0 0 2px rgba(255, 226, 112, 0.45);
+}
+
+.notcoin-coin-red {
+  background: radial-gradient(circle at 32% 24%, #ffb4a8 0%, #ff6b57 30%, #e03124 70%, #7f1d1d 100%);
+  box-shadow:
+    inset 0 3px 6px rgba(255, 255, 255, 0.5),
+    inset 0 -8px 16px rgba(80, 10, 10, 0.7),
+    0 0 0 4px rgba(255, 69, 58, 0.25),
+    0 20px 60px -10px rgba(255, 69, 58, 0.45),
+    0 12px 30px rgba(0, 0, 0, 0.8);
+}
+
+.notcoin-energy-fill {
+  background: linear-gradient(90deg, #ffe57f 0%, #ffb800 55%, #ff7a00 100%);
+  box-shadow: 0 0 12px rgba(255, 184, 0, 0.55);
+}
+
+@keyframes wobble {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-6deg); }
+  75% { transform: rotate(6deg); }
+}
+.animate-wobble {
+  animation: wobble 0.9s ease-in-out infinite;
+  transform-origin: 50% 80%;
+}
+
+@keyframes floaty {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+.animate-floaty {
+  animation: floaty 2.8s ease-in-out infinite;
+}
+
+@keyframes coinPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.98); }
+  50% { opacity: 0.75; transform: scale(1.04); }
+}
+.animate-coin-glow {
+  animation: coinPulse 3.4s ease-in-out infinite;
+}
+
+.animate-spin-slow,
+.animate-pulse-glow {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-wobble,
+  .animate-floaty,
+  .animate-coin-glow {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .notcoin-dock,
+  .btn {
+    border: 1px solid CanvasText;
+  }
+}
