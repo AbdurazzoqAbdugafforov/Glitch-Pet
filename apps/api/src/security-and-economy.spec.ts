@@ -741,6 +741,14 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
     expect(r3.tapsAccepted).toBe(3);
     expect(r3.pet.energy).toBe(0);
     await expect(game.tapPet(user.id, pet.id, 1)).rejects.toThrow(/PET_TOO_TIRED/);
+
+    // Partial energy is reported as is, never rounded up to a whole tap the server would refuse.
+    pet.energy = 0.6;
+    pet.needsUpdatedMs = Date.now();
+    const view = game.petView(pet);
+    expect(view.energy).toBeGreaterThanOrEqual(0.6);
+    expect(view.energy).toBeLessThan(1);
+    await expect(game.tapPet(user.id, pet.id, 1)).rejects.toThrow(/PET_TOO_TIRED/);
   });
 
   it('23. Boost upgrades (multitap, energyLimit, daily fullEnergy & turbo) and new daily missions work end-to-end', async () => {

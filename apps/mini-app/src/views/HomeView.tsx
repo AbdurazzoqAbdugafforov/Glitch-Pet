@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Award, BatteryCharging, Bot, Check, ChevronRight, Compass, Flame, Gauge, Hand, Lock, Rocket, Zap } from 'lucide-react';
 import type { ViewProps } from '../App';
@@ -43,7 +44,40 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
   const flushTimerRef = useRef<number | null>(null);
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const petIdRef = useRef<string | undefined>(pet?.id);
+  const queryClient = useQueryClient();
   const now = useNow(1000) + (profile.clockSkewMs ?? 0);
+
+  /**
+   * Writes the tap result straight into the cached profile, so the pet's energy and
+   * SPARK come from the server's answer in the same render that drops the batch from
+   * the optimistic counters. Waiting for a refetch instead left a gap in which the
+   * energy bar jumped back up and SPARK dropped, then corrected itself.
+   */
+  const applyTapResult = useCallback(
+    (res: any) => {
+      queryClient.setQueryData(['profile'], (old: any) => {
+        if (!old || !res?.pet) return old;
+        const pets = (old.pets ?? []).map((p: any) => (p.id === res.pet.id ? { ...p, ...res.pet } : p));
+        const w = res.wallets;
+        return {
+          ...old,
+          pets,
+          activePet: old.activePet?.id === res.pet.id ? { ...old.activePet, ...res.pet } : old.activePet,
+          wallets: w
+            ? {
+                ...old.wallets,
+                SPARK: w.SPARK?.available ?? old.wallets?.SPARK,
+                SPARK_RESERVED: w.SPARK?.reserved ?? old.wallets?.SPARK_RESERVED,
+                DNA: w.DNA?.available ?? old.wallets?.DNA,
+                GIFT_CREDITS: w.GIFT_CREDITS?.available ?? old.wallets?.GIFT_CREDITS,
+                GIFT_CREDITS_RESERVED: w.GIFT_CREDITS?.reserved ?? old.wallets?.GIFT_CREDITS_RESERVED,
+              }
+            : old.wallets,
+        };
+      });
+    },
+    [queryClient],
+  );
 
   useEffect(() => {
     petIdRef.current = pet?.id;
@@ -77,27 +111,34 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
           method: 'POST',
           body: JSON.stringify({ taps: batch }),
         });
+        // A profile refetch that started before this batch was saved would bring back
+        // the old energy and SPARK: cancel it, then apply the server's answer.
+        await queryClient.cancelQueries({ queryKey: ['profile'] });
+        applyTapResult(res);
+        setInFlightTaps((n) => Math.max(0, n - batch));
         if (res?.leveledUp) {
           notify(`${res.pet.nickname}: ${t('lvl')} ${res.pet.level}!`);
         }
-        onRefresh();
       } catch (err) {
         pendingTapsRef.current = 0;
         setPendingTaps(0);
+        setInFlightTaps((n) => Math.max(0, n - batch));
         fail(err);
         onRefresh();
       } finally {
-        setInFlightTaps((n) => Math.max(0, n - batch));
         flushPromiseRef.current = null;
         if (pendingTapsRef.current > 0) {
           flushTimerRef.current = window.setTimeout(() => void flushTaps(), 200);
+        } else {
+          // Tapping has stopped: sync missions, achievements and the rest once.
+          onRefresh();
         }
       }
     })();
 
     flushPromiseRef.current = run;
     await run;
-  }, [fail, notify, onRefresh, t]);
+  }, [applyTapResult, fail, notify, onRefresh, queryClient, t]);
 
   useEffect(() => {
     return () => {
@@ -317,7 +358,7 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
           <div className="flex items-center justify-between gap-2 px-0.5">
             <div className="flex items-center gap-1.5">
               <Zap className={`h-5 w-5 ${energyPct < 15 && !turboActive ? 'fill-candy-red text-candy-red' : 'fill-gold text-gold'}`} aria-hidden="true" />
-              <span className="num text-[18px] leading-none text-white">{Math.round(liveEnergy)}</span>
+              <span className="num text-[18px] leading-none text-white">{Math.floor(liveEnergy)}</span>
               <span className="text-xs font-semibold text-ink-soft">/ {maxEnergy}</span>
             </div>
             <button
@@ -536,7 +577,7 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  disabled={!!busy || boosts.daily.fullEnergyRemaining <= 0 || Math.round(liveEnergy) >= maxEnergy}
+                  disabled={!!busy || boosts.daily.fullEnergyRemaining <= 0 || liveEnergy >= maxEnergy}
                   onClick={() =>
                     act(
                       'daily:fullEnergy',

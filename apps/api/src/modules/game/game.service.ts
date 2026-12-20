@@ -112,7 +112,9 @@ export class GameService {
       ...pet,
       hunger: Math.round(needs.hunger),
       joy: Math.round(needs.joy),
-      energy: Math.round(needs.energy),
+      // Not rounded: rounding 0.6 up to 1 let the app offer a tap the server then
+      // refused (it spends whole energy points), and every reply nudged the bar.
+      energy: Math.floor(needs.energy * 100) / 100,
       maxEnergy: ep.maxEnergy,
       energyRegenPerHour: eco.energyRegenPerHour + ep.energyRegenBonusPerHour,
       sleepEnergyRegenPerHour: eco.sleepEnergyRegenPerHour + ep.energyRegenBonusPerHour * 1.5,
