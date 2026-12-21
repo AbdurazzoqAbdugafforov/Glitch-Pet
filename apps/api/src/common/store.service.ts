@@ -67,6 +67,8 @@ export interface UserRecord {
   status: UserStatus;
   referralCode: string;
   referredByUserId?: string;
+  /** Advert the player came from: "instagram" for t.me/<bot>?start=src_instagram. */
+  source?: string;
   onboardingCompleted: boolean;
   loginStreak: number;
   activeDays?: number;
@@ -533,6 +535,11 @@ export interface FraudEventRecord {
  * Authoritative Data Store with per-key async mutex locks (mirrors PostgreSQL
  * row-level SELECT ... FOR UPDATE transactions) and immutable ledger integrity.
  */
+/** "src_instagram" -> "instagram"; anything else -> null. */
+export function parseSource(startParam?: string): string | null {
+  return /^src_([a-z0-9_]{2,20})$/.exec((startParam ?? '').toLowerCase())?.[1] ?? null;
+}
+
 /** How long after signing up a player can still open a friend's invite link. */
 const REFERRAL_LINK_WINDOW_MS = 3 * 24 * 3600 * 1000;
 
@@ -725,6 +732,35 @@ export class StoreService {
       createdAt: new Date().toISOString(),
     });
     return true;
+  }
+
+  /** Remembers the advert that brought a new player. The first one wins; older players don't count. */
+  public setSource(user: UserRecord, startParam?: string): void {
+    const source = parseSource(startParam);
+    if (!source || user.source || user.referredByUserId) return;
+    if (Date.now() - Date.parse(user.createdAt) > 3600_000) return;
+    user.source = source;
+  }
+
+  /** Results per advert link, biggest first. */
+  public sourceStats() {
+    const rows = new Map<string, { source: string; notOpened: number; joined: number; played: number; returned: number }>();
+    const row = (source: string) => {
+      if (!rows.has(source)) rows.set(source, { source, notOpened: 0, joined: 0, played: 0, returned: 0 });
+      return rows.get(source)!;
+    };
+    for (const param of this.pendingBotReferrals.values()) {
+      const source = parseSource(param);
+      if (source) row(source).notOpened += 1;
+    }
+    for (const u of this.users.values()) {
+      if (!u.source) continue;
+      const r = row(u.source);
+      r.joined += 1;
+      if (u.totalExpeditions > 0) r.played += 1;
+      if ((u.activeDays ?? 1) > 1) r.returned += 1;
+    }
+    return Array.from(rows.values()).sort((a, b) => b.joined - a.joined || b.notOpened - a.notOpened);
   }
 
   /** Demo staff accounts have passwords written in this file: never keep them in production, even from an old database. */

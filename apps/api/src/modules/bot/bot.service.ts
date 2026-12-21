@@ -6,7 +6,7 @@ import {
   calculateMood,
   projectPetNeeds,
 } from '@glitch-pet/shared';
-import { StoreService, UserRecord } from '../../common/store.service';
+import { StoreService, UserRecord, parseSource } from '../../common/store.service';
 import { TelegramGiftAdapter } from '../gifts/telegram-gift.adapter';
 import { Lang, inviteLink, inviteShareUrl, toLang } from './invite';
 
@@ -222,6 +222,11 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
         // A new player is linked when the game opens; one who opened it first is linked here.
         const linked = isRef && !!user && this.store.linkReferral(user, arg);
         if (isRef && !user) this.store.pendingBotReferrals.set(telegramId, arg);
+        if (parseSource(arg)) {
+          if (user) this.store.setSource(user, arg);
+          // A friend's invite is worth more to the player than an advert mark: keep it.
+          else if (!this.store.pendingBotReferrals.has(telegramId)) this.store.pendingBotReferrals.set(telegramId, arg);
+        }
         const name = escapeHtml(message.from?.first_name || 'friend');
         const body = user
           ? `${fill(t.welcome_back, { name })}\n\n${this.petStatusText(user, lang)}${linked ? t.welcome_ref : ''}`

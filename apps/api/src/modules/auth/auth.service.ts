@@ -127,6 +127,7 @@ export class AuthService {
         }
         existing.lastLoginAt = new Date().toISOString();
         this.store.linkReferral(existing, params.startParam);
+        this.store.setSource(existing, params.startParam);
         return existing;
       }
 
@@ -225,6 +226,7 @@ export class AuthService {
 
       // Record pending referral (only paid out after qualifying gameplay action!)
       this.store.linkReferral(user, startParam);
+      this.store.setSource(user, startParam);
 
       this.store.pushNotification(
         user.id,

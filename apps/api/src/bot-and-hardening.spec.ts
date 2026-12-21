@@ -147,6 +147,25 @@ describe('Bot pictures, invites and hardening', () => {
     expect(store.referrals.size).toBe(0);
   });
 
+  it('counts players per advert link', async () => {
+    const inviter = await login('100');
+    await say(101, '/start src_instagram');
+    await say(102, '/start src_Instagram');
+    await say(103, '/start src_<b>');
+    await say(104, `/start ref_${inviter.referralCode}`);
+    await say(104, '/start src_instagram');
+    for (const id of ['101', '103', '104']) await login(id);
+    expect(store.sourceStats()).toEqual([{ source: 'instagram', notOpened: 1, joined: 1, played: 0, returned: 0 }]);
+    expect(store.referrals.size).toBe(1);
+
+    // Opened the game before the bot saw the link: counted. A long-time player: not.
+    await login('105');
+    await say(105, '/start src_instagram');
+    inviter.createdAt = '2026-01-01T00:00:00.000Z';
+    await say(100, '/start src_instagram');
+    expect(store.sourceStats()[0].joined).toBe(2);
+  });
+
   it('charges for every purchase, even several in the same millisecond', async () => {
     const user = await login('50');
     const wallet = store.getWallet(user.id, CurrencyCode.SPARK);

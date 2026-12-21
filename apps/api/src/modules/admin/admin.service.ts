@@ -133,6 +133,8 @@ export class AdminService {
     ).length;
 
     return {
+      sources: this.store.sourceStats(),
+      botUsername: (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, ''),
       users: {
         total: users.length,
         dau,

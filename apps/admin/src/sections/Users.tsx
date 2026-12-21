@@ -157,6 +157,7 @@ const UserCard: React.FC<{ user: any; onClose: () => void }> = ({ user, onClose 
                   ['Ketma-ket kunlar', u.loginStreak],
                   ['Ekspeditsiyalar', u.totalExpeditions],
                   ['Jang: g‘alaba / mag‘lubiyat', `${u.battlesWon} / ${u.battlesLost}`],
+                  ['Qaysi reklamadan', u.source ?? '—'],
                   ['Taklif qilgan: faol / jami', `${d.referrals.filter((r: any) => r.isQualified).length} / ${d.referrals.length}`],
                 ] as [string, React.ReactNode][]
               ).map(([k, v]) => (

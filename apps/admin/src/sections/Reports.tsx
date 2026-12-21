@@ -1,9 +1,51 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { adminApi, send } from '../lib/api';
 import { CURRENCY } from '../lib/labels';
-import { Badge, Button, Loaded, Page, Table, fmt, usd, useUi, when } from '../components/ui';
+import { Badge, Button, Field, Input, Loaded, Page, Table, fmt, usd, useUi, when } from '../components/ui';
+
+const AdLinks: React.FC<{ bot: string; rows: any[] }> = ({ bot, rows }) => {
+  const [name, setName] = useState('instagram');
+  const [copied, setCopied] = useState(false);
+  const link = `https://t.me/${bot}?start=src_${name}`;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // the link is on the screen and can be selected by hand
+    }
+  };
+  return (
+    <div className="adm-card space-y-4 rounded-xl p-5">
+      <h2 className="text-sm font-semibold text-white">Reklama havolalari</h2>
+      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Reklama nomi" hint="Lotin harfi, raqam va _ (2–20 belgi). Har bir reklamaga alohida nom bering." className="w-64">
+          <Input value={name} maxLength={20} onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))} />
+        </Field>
+        <code className="select-all break-all rounded-lg bg-[#0B0D14] px-3 py-2.5 text-xs text-spark">{link}</code>
+        <Button tone="primary" disabled={!bot || name.length < 2} onClick={copy}>{copied ? 'Nusxalandi' : 'Nusxalash'}</Button>
+      </div>
+      {rows.length > 0 ? (
+        <Table head={['Reklama', 'Start bosgan, ochmagan', 'O‘yinga kirgan', 'Ekspeditsiya qilgan', 'Boshqa kuni qaytgan']}>
+          {rows.map((r) => (
+            <tr key={r.source}>
+              <td className="text-white">{r.source}</td>
+              <td>{fmt(r.notOpened)}</td>
+              <td className="text-spark">{fmt(r.joined)}</td>
+              <td>{fmt(r.played)}</td>
+              <td>{fmt(r.returned)}</td>
+            </tr>
+          ))}
+        </Table>
+      ) : (
+        <p className="text-xs text-slate-400">Bu havolalar orqali hali hech kim kirmagan.</p>
+      )}
+    </div>
+  );
+};
 
 export const OverviewSection: React.FC = () => {
   const q = useQuery({ queryKey: ['adm-overview'], queryFn: () => adminApi('/v1/admin/overview') });
@@ -31,6 +73,7 @@ export const OverviewSection: React.FC = () => {
                 </div>
               ))}
             </div>
+            <AdLinks bot={ov.botUsername ?? ''} rows={ov.sources ?? []} />
             <div className="adm-card rounded-xl p-5">
               <h2 className="mb-4 text-sm font-semibold text-white">Daromad va xarajat (USD)</h2>
               <div className="h-64">
