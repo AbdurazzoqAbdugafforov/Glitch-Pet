@@ -493,7 +493,24 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
     }
   };
 
-  const share = () => {
+  const share = async () => {
+    haptic('light');
+    const app = (window as any).Telegram?.WebApp;
+    // Newer Telegram apps can send a ready message with a picture and a button.
+    if (app?.shareMessage && app.isVersionAtLeast?.('8.0')) {
+      setBusy('share');
+      try {
+        const { messageId } = await apiRequest<any>('/v1/referrals/share', { method: 'POST' });
+        if (messageId) {
+          app.shareMessage(messageId);
+          return;
+        }
+      } catch {
+        // fall through to the plain link
+      } finally {
+        setBusy(null);
+      }
+    }
     const text = t('invite_share_text');
     const url = `https://t.me/share/url?url=${encodeURIComponent(r.deepLink)}&text=${encodeURIComponent(text)}`;
     const tg = (window as any).Telegram?.WebApp;
@@ -509,12 +526,16 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
   return (
     <div className="space-y-3">
       {/* Notcoin Frens Hero Card */}
-      <div className="card overflow-hidden border-gold/25 bg-gold/[0.06] p-5 text-center">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gold/20 text-gold-light ring-1 ring-gold/35">
-          <Users className="h-7 w-7" aria-hidden="true" />
-        </div>
-        <div className="mt-3 font-display text-xl font-extrabold tracking-tight text-white">{t('invite_title')}</div>
-        <p className="mt-1 text-sm font-medium text-ink-soft">
+      <div className="card overflow-hidden border-gold/25 bg-gold/[0.06] text-center">
+        <img
+          src={`/bot/invite-${['uz', 'ru'].includes(locale) ? locale : 'en'}.jpg`}
+          alt={t('invite_title')}
+          width={1280}
+          height={720}
+          className="aspect-video h-auto w-full"
+        />
+        <div className="p-5 pt-4">
+        <p className="text-sm font-medium text-ink-soft">
           {t('invite_desc').replace('{n}', String(r.qualifyingExpeditionsRequired ?? 1))}
         </p>
         <div className="mt-3 flex justify-center gap-3">
@@ -526,12 +547,13 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
           </span>
         </div>
         <div className="mt-4 flex gap-2">
-          <button type="button" onClick={share} className="btn btn-gold flex-1 py-3.5">
+          <button type="button" onClick={share} disabled={busy === 'share'} className="btn btn-gold flex-1 py-3.5">
             <Share2 className="h-4 w-4" aria-hidden="true" /> {t('invite_btn')}
           </button>
           <button type="button" onClick={copy} className="btn btn-white px-3.5" aria-label={t('copy')}>
             <Copy className="h-5 w-5" />
           </button>
+        </div>
         </div>
       </div>
 

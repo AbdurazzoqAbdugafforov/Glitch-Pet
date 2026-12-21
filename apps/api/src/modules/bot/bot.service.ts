@@ -8,17 +8,24 @@ import {
 } from '@glitch-pet/shared';
 import { StoreService, UserRecord } from '../../common/store.service';
 import { TelegramGiftAdapter } from '../gifts/telegram-gift.adapter';
-
-type Lang = 'uz' | 'ru' | 'en';
+import { Lang, inviteLink, inviteShareUrl, toLang } from './invite';
 
 const TEXT: Record<Lang, Record<string, string>> = {
   uz: {
     welcome:
-      "Salom, {name}! 🐾\n\nGLITCH PET — o'z petingizni boqing, o'ynang va sarguzashtlarga yuboring. U qaytib kelganda sovg'alar olib keladi!\n\nBoshlash uchun pastdagi tugmani bosing.",
+      "<b>Salom, {name}!</b>\nKiber-petingiz sizni kutyapti.\n\n🍖 Uni boqing va u bilan o'ynang\n🎒 Ekspeditsiyaga yuboring, o'lja olib keladi\n⚔️ Arenada boshqa petlar bilan jang qiling\n🎁 Gift Coin yig'ib, Telegram sovg'asiga almashtiring\n\nBoshlash uchun pastdagi tugmani bosing 👇",
+    welcome_back: '<b>Xush kelibsiz, {name}!</b>',
+    invite_btn: "🎁 Do'stni taklif qilish",
+    send_btn: "📨 Do'stga yuborish",
+    copy_btn: '🔗 Havolani nusxalash',
+    invite:
+      "<b>Do'stlaringizni chaqiring!</b>\n\nDo'stingiz {n} ta ekspeditsiyani tugatganda:\n🧑 Sizga: +{spark} SPARK va +{dna} DNA\n🤝 Unga: +{fspark} SPARK va +{fdna} DNA\n\nTaklif qilingan: <b>{total}</b>, faol: <b>{active}</b>\n\nSizning havolangiz:\n<code>{link}</code>",
+    friend_joined: "🎉 <b>{friend}</b> havolangiz orqali o'yinga qo'shildi! Birinchi ekspeditsiyasini tugatsa, ikkalangiz ham bonus olasiz.",
+    friend_active: "🎁 <b>{friend}</b> ekspeditsiyani tugatdi. Sizga +{spark} SPARK va +{dna} DNA qo'shildi!",
     welcome_ref: "\n\n🎁 Do'stingiz sizni taklif qildi — birinchi ekspeditsiyadan keyin ikkalangiz ham bonus olasiz.",
     open: '🐾 O‘yinni ochish',
     help:
-      "<b>Buyruqlar</b>\n/start — o'yinni ochish\n/pet — petlaringiz holati\n/stop — eslatmalarni o'chirish\n/notify — eslatmalarni yoqish",
+      "<b>Buyruqlar</b>\n/start — o'yinni ochish\n/pet — petlaringiz holati\n/invite — do'stni taklif qilish\n/stop — eslatmalarni o'chirish\n/notify — eslatmalarni yoqish",
     no_account: "Siz hali o'ynamagansiz. /start ni bosing va o'yinni oching.",
     pet_line: '{icon} <b>{name}</b> — {state}\n   🍖 {hunger}  😊 {joy}  ⚡ {energy}',
     state_home: 'uyda',
@@ -33,11 +40,19 @@ const TEXT: Record<Lang, Record<string, string>> = {
   },
   ru: {
     welcome:
-      'Привет, {name}! 🐾\n\nGLITCH PET — заботьтесь о своём питомце, играйте с ним и отправляйте в экспедиции. Он вернётся с подарками!\n\nНажмите кнопку ниже, чтобы начать.',
+      '<b>Привет, {name}!</b>\nВаш кибер-питомец уже ждёт.\n\n🍖 Кормите его и играйте с ним\n🎒 Отправляйте в экспедиции за добычей\n⚔️ Сражайтесь с другими питомцами на арене\n🎁 Копите Gift Coin и меняйте на подарки Telegram\n\nНажмите кнопку ниже, чтобы начать 👇',
+    welcome_back: '<b>С возвращением, {name}!</b>',
+    invite_btn: '🎁 Пригласить друга',
+    send_btn: '📨 Отправить другу',
+    copy_btn: '🔗 Скопировать ссылку',
+    invite:
+      '<b>Зовите друзей!</b>\n\nКогда друг завершит экспедиций: {n}\n🧑 Вам: +{spark} SPARK и +{dna} DNA\n🤝 Ему: +{fspark} SPARK и +{fdna} DNA\n\nПриглашено: <b>{total}</b>, активных: <b>{active}</b>\n\nВаша ссылка:\n<code>{link}</code>',
+    friend_joined: '🎉 <b>{friend}</b> теперь в игре по вашей ссылке! После первой экспедиции друга вы оба получите бонус.',
+    friend_active: '🎁 <b>{friend}</b>: экспедиция завершена. Вам начислено +{spark} SPARK и +{dna} DNA!',
     welcome_ref: '\n\n🎁 Вас пригласил друг — после первой экспедиции вы оба получите бонус.',
     open: '🐾 Открыть игру',
     help:
-      '<b>Команды</b>\n/start — открыть игру\n/pet — состояние питомцев\n/stop — выключить напоминания\n/notify — включить напоминания',
+      '<b>Команды</b>\n/start — открыть игру\n/pet — состояние питомцев\n/invite — пригласить друга\n/stop — выключить напоминания\n/notify — включить напоминания',
     no_account: 'Вы ещё не играли. Нажмите /start и откройте игру.',
     pet_line: '{icon} <b>{name}</b> — {state}\n   🍖 {hunger}  😊 {joy}  ⚡ {energy}',
     state_home: 'дома',
@@ -52,11 +67,19 @@ const TEXT: Record<Lang, Record<string, string>> = {
   },
   en: {
     welcome:
-      'Hi, {name}! 🐾\n\nGLITCH PET — care for your pet, play with it and send it on expeditions. It comes back with treasure!\n\nTap the button below to start.',
+      '<b>Hi, {name}!</b>\nYour cyber pet is waiting.\n\n🍖 Feed it and play with it\n🎒 Send it on expeditions for loot\n⚔️ Fight other pets in the arena\n🎁 Collect Gift Coins and swap them for Telegram gifts\n\nTap the button below to start 👇',
+    welcome_back: '<b>Welcome back, {name}!</b>',
+    invite_btn: '🎁 Invite a friend',
+    send_btn: '📨 Send to a friend',
+    copy_btn: '🔗 Copy link',
+    invite:
+      '<b>Bring your friends!</b>\n\nWhen a friend finishes {n} expedition(s):\n🧑 You get +{spark} SPARK and +{dna} DNA\n🤝 They get +{fspark} SPARK and +{fdna} DNA\n\nInvited: <b>{total}</b>, active: <b>{active}</b>\n\nYour link:\n<code>{link}</code>',
+    friend_joined: '🎉 <b>{friend}</b> joined with your link! You both get a bonus after their first expedition.',
+    friend_active: '🎁 <b>{friend}</b> finished an expedition. You got +{spark} SPARK and +{dna} DNA!',
     welcome_ref: '\n\n🎁 A friend invited you — you both get a bonus after your first expedition.',
     open: '🐾 Open game',
     help:
-      '<b>Commands</b>\n/start — open the game\n/pet — how your pets are doing\n/stop — turn reminders off\n/notify — turn reminders on',
+      '<b>Commands</b>\n/start — open the game\n/pet — how your pets are doing\n/invite — invite a friend\n/stop — turn reminders off\n/notify — turn reminders on',
     no_account: "You haven't played yet. Tap /start and open the game.",
     pet_line: '{icon} <b>{name}</b> — {state}\n   🍖 {hunger}  😊 {joy}  ⚡ {energy}',
     state_home: 'at home',
@@ -88,6 +111,8 @@ const PLACE_NAMES: Record<Lang, Record<string, string>> = {
 };
 
 const HUNGER_REMINDER_INTERVAL_MS = 6 * 3600 * 1000;
+/** Friend news older than this is not worth a message (and is never sent for old records). */
+const FRIEND_NEWS_MAX_AGE_MS = 3600 * 1000;
 
 function fill(template: string, vars: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
@@ -124,13 +149,39 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
   }
 
   private langFor(user?: UserRecord, telegramLang?: string): Lang {
-    const raw = (user?.locale || telegramLang || 'en').slice(0, 2).toLowerCase();
-    return raw === 'uz' || raw === 'ru' ? raw : 'en';
+    return toLang(user?.locale || telegramLang);
   }
 
-  private openButton(lang: Lang) {
+  /** The game button and, for players, an invite button under it. */
+  private openButton(lang: Lang, inviter?: UserRecord) {
     const url = process.env.TELEGRAM_MINI_APP_URL || 'https://app.glitchpet.game';
-    return { inline_keyboard: [[{ text: TEXT[lang].open, web_app: { url } }]] };
+    const rows: Record<string, unknown>[][] = [[{ text: TEXT[lang].open, web_app: { url } }]];
+    if (inviter) rows.push([{ text: TEXT[lang].invite_btn, url: inviteShareUrl(inviter, lang) }]);
+    return { inline_keyboard: rows };
+  }
+
+  private async sendInvite(chatId: string, user: UserRecord, lang: Lang) {
+    const t = TEXT[lang];
+    const eco = this.store.economy;
+    const refs = Array.from(this.store.referrals.values()).filter((r) => r.referrerId === user.id);
+    const link = inviteLink(user);
+    const caption = fill(t.invite, {
+      n: eco.referralQualifyingExpeditions,
+      spark: eco.referralRewardSpark,
+      dna: eco.referralRewardDna,
+      fspark: Math.round(eco.referralRewardSpark * 0.5),
+      fdna: Math.round(eco.referralRewardDna * 0.5),
+      total: refs.length,
+      active: refs.filter((r) => r.isQualified).length,
+      link,
+    });
+    await this.telegram.sendPhoto(chatId, `invite-${lang}`, caption, {
+      inline_keyboard: [
+        [{ text: t.send_btn, url: inviteShareUrl(user, lang) }],
+        [{ text: t.copy_btn, copy_text: { text: link } }],
+        ...this.openButton(lang).inline_keyboard,
+      ],
+    });
   }
 
   private placeName(lang: Lang, locationId: string): string {
@@ -170,9 +221,16 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
         const isRef = !!arg && /^ref_[A-Za-z0-9-]{3,32}$/.test(arg);
         if (isRef && !user) this.store.pendingBotReferrals.set(telegramId, arg);
         const name = escapeHtml(message.from?.first_name || 'friend');
-        const body = fill(t.welcome, { name }) + (isRef && !user ? t.welcome_ref : '');
-        await this.telegram.sendMessage(chatId, body, this.openButton(lang));
+        const body = user
+          ? `${fill(t.welcome_back, { name })}\n\n${this.petStatusText(user, lang)}`
+          : fill(t.welcome, { name }) + (isRef ? t.welcome_ref : '');
+        await this.telegram.sendPhoto(chatId, `welcome-${lang}`, body, this.openButton(lang, user));
         return { handled: 'start' };
+      }
+      case '/invite': {
+        if (!user) await this.telegram.sendMessage(chatId, t.no_account, this.openButton(lang));
+        else await this.sendInvite(chatId, user, lang);
+        return { handled: 'invite' };
       }
       case '/help':
         await this.telegram.sendMessage(chatId, t.help, this.openButton(lang));
@@ -183,7 +241,7 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
           await this.telegram.sendMessage(chatId, t.no_account, this.openButton(lang));
           return { handled: 'pet' };
         }
-        await this.telegram.sendMessage(chatId, this.petStatusText(user, lang), this.openButton(lang));
+        await this.telegram.sendMessage(chatId, this.petStatusText(user, lang), this.openButton(lang, user));
         return { handled: 'pet' };
       }
       case '/stop':
@@ -234,7 +292,7 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
   // ==========================================================================
 
   /** One reminder pass. Safe to call often: every reminder is sent at most once. */
-  public async runReminderTick(nowMs = Date.now()): Promise<{ returned: number; hungry: number }> {
+  public async runReminderTick(nowMs = Date.now()): Promise<{ returned: number; hungry: number; friends: number }> {
     let returned = 0;
     let hungry = 0;
 
@@ -247,8 +305,9 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
       const place = this.placeName(lang, exp.locationId);
       this.store.pushNotification(user.id, 'EXPEDITION_RETURNED', `${exp.petName} is back!`, `Back from ${place}.`);
       if (user.botNotifications) {
-        await this.telegram.sendMessage(
+        await this.telegram.sendPhoto(
           user.telegramId,
+          'back',
           fill(TEXT[lang].back, { pet: escapeHtml(exp.petName), place }),
           this.openButton(lang),
         );
@@ -268,14 +327,40 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
       if (!hungryPet) continue;
       user.lastHungerReminderMs = nowMs;
       const lang = this.langFor(user);
-      await this.telegram.sendMessage(
+      await this.telegram.sendPhoto(
         user.telegramId,
+        'hungry',
         fill(TEXT[lang].hungry, { pet: escapeHtml(hungryPet.nickname) }),
         this.openButton(lang),
       );
       hungry += 1;
     }
 
-    return { returned, hungry };
+    const friends = await this.sendFriendNews(nowMs);
+    return { returned, hungry, friends };
+  }
+
+  /** Tells players when an invited friend joins and when that friend earns them the bonus. */
+  private async sendFriendNews(nowMs: number): Promise<number> {
+    const fresh = (iso?: string) => !!iso && nowMs - Date.parse(iso) < FRIEND_NEWS_MAX_AGE_MS;
+    let sent = 0;
+    for (const ref of this.store.referrals.values()) {
+      const active = ref.isQualified && !ref.activeNotified && fresh(ref.qualifiedAt);
+      const joined = !ref.isQualified && !ref.joinNotified && fresh(ref.createdAt);
+      if (!active && !joined) continue;
+      if (active) ref.activeNotified = true;
+      else ref.joinNotified = true;
+      const user = this.store.users.get(ref.referrerId);
+      if (!user || !user.botNotifications || user.status === UserStatus.SUSPENDED) continue;
+      const lang = this.langFor(user);
+      const text = fill(active ? TEXT[lang].friend_active : TEXT[lang].friend_joined, {
+        friend: escapeHtml(ref.refereeName),
+        spark: ref.rewardSparkPaid,
+        dna: ref.rewardDnaPaid,
+      });
+      await this.telegram.sendMessage(user.telegramId, text, this.openButton(lang, user));
+      sent += 1;
+    }
+    return sent;
   }
 }

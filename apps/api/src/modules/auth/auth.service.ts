@@ -56,6 +56,11 @@ export class AuthService {
       throw new UnauthorizedException('INIT_DATA_REPLAY_DETECTED');
     }
     this.store.usedInitDataHashes.set(data.hash, Date.now());
+    // Oldest first: drop hashes past the replay window, so the list (saved to the database) can't grow forever.
+    for (const [hash, at] of this.store.usedInitDataHashes) {
+      if (Date.now() - at < 60_000) break;
+      this.store.usedInitDataHashes.delete(hash);
+    }
 
     const user = await this.upsertTelegramUser({
       telegramId: String(data.user.id),
@@ -134,7 +139,10 @@ export class AuthService {
         localeMap[(params.languageCode || 'en').slice(0, 2).toLowerCase()] ??
         LocaleCode.EN;
 
-      const referralCode = `GP-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      // Never reuse a code: the earlier player's invites would start counting for this one.
+      let referralCode: string;
+      do referralCode = `GP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      while (this.store.usersByReferralCode.has(referralCode));
 
       // Validate referral code (prevent self-referral and invalid loops)
       let referredByUserId: string | undefined;

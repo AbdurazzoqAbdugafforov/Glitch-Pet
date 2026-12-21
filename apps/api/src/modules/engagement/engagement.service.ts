@@ -30,6 +30,7 @@ import {
   utcDayKey,
 } from '../../common/store.service';
 import { BATTLE_ENERGY_COST, GameService } from '../game/game.service';
+import { INVITE_MESSAGE, inviteLink, toLang } from '../bot/invite';
 import { TelegramGiftAdapter } from '../gifts/telegram-gift.adapter';
 
 @Injectable()
@@ -232,6 +233,11 @@ export class EngagementService {
       const mission = this.store.missions.get(params.missionId);
       if (!mission) throw new NotFoundException('MISSION_NOT_FOUND');
       if (!this.store.users.has(params.userId)) throw new NotFoundException('USER_NOT_FOUND');
+
+      // Checked again here: other players may have taken the last places while Telegram was answering.
+      if (mission.globalMaxCompletions && mission.currentCompletions >= mission.globalMaxCompletions) {
+        throw new ConflictException('MISSION_BUDGET_EXHAUSTED');
+      }
 
       this.store.missionConversionIds.add(params.conversionId);
       mission.currentCompletions += 1;
@@ -540,6 +546,18 @@ export class EngagementService {
   // REFERRAL CENTER
   // ==========================================================================
 
+  /** A ready picture invite for WebApp.shareMessage; null when Telegram can't make one (the app then shares the link). */
+  public async prepareReferralShare(userId: string): Promise<{ messageId: string | null }> {
+    const user = this.store.users.get(userId)!;
+    const lang = toLang(user.locale);
+    const { text, button } = INVITE_MESSAGE[lang];
+    const messageId = await this.telegramAdapter.prepareShareMessage(user.telegramId, `invite-${lang}`, text, {
+      text: button,
+      url: inviteLink(user),
+    });
+    return { messageId };
+  }
+
   public getReferralOverview(userId: string) {
     const user = this.store.users.get(userId)!;
     const minActiveDaysForGift = 7;
@@ -556,10 +574,9 @@ export class EngagementService {
           isGiftEligible: r.isQualified && activeDays >= minActiveDaysForGift,
         };
       });
-    const botUsername = (process.env.TELEGRAM_BOT_USERNAME || 'GlitchPetBot').trim().replace(/^@/, '');
     return {
       referralCode: user.referralCode,
-      deepLink: `https://t.me/${botUsername}?start=ref_${user.referralCode}`,
+      deepLink: inviteLink(user),
       totalInvited: refs.length,
       qualifiedCount: refs.filter((r) => r.isQualified).length,
       giftEligibleFriendsCount: refs.filter((r) => r.isGiftEligible).length,
@@ -588,6 +605,9 @@ export class EngagementService {
     const eco = this.store.economy;
     const stance = options?.stance || 'TACTICAL';
     const tier = options?.tier || 'RANKED';
+    // Anything else would turn the pet's energy into NaN.
+    if (!['BLITZ', 'TACTICAL', 'FORTRESS'].includes(stance)) throw new BadRequestException('INVALID_STANCE');
+    if (!['TRAINING', 'RANKED', 'BOSS'].includes(tier)) throw new BadRequestException('INVALID_TIER');
 
     const tierConfig = {
       TRAINING: { energyCost: BATTLE_ENERGY_COST.TRAINING, oppScale: 0.85, sparkMult: 0.7, dnaMult: 0.5, eggDropChance: 0.08 },

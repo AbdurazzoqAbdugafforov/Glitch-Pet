@@ -85,6 +85,12 @@ export class EngagementController {
     return this.engagement.getReferralOverview(req.player.id);
   }
 
+  @Post('referrals/share')
+  @UseGuards(PlayerAuthGuard)
+  shareReferral(@Req() req: any) {
+    return this.engagement.prepareReferralShare(req.player.id);
+  }
+
   @Post('battles/fight')
   @UseGuards(PlayerAuthGuard)
   fight(

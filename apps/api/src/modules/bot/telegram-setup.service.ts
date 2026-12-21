@@ -2,9 +2,25 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { publicUrl, telegramWebhookSecret } from '../../common/platform-env';
 
 const COMMANDS: Record<string, [string, string][]> = {
-  en: [['start', 'Open the game'], ['pet', 'How your pets are doing'], ['help', 'Commands'], ['stop', 'Turn reminders off'], ['notify', 'Turn reminders on']],
-  uz: [['start', "O'yinni ochish"], ['pet', 'Petlaringiz holati'], ['help', 'Buyruqlar'], ['stop', "Eslatmalarni o'chirish"], ['notify', 'Eslatmalarni yoqish']],
-  ru: [['start', 'Открыть игру'], ['pet', 'Состояние питомцев'], ['help', 'Команды'], ['stop', 'Выключить напоминания'], ['notify', 'Включить напоминания']],
+  en: [['start', 'Open the game'], ['pet', 'How your pets are doing'], ['invite', 'Invite a friend'], ['help', 'Commands'], ['stop', 'Turn reminders off'], ['notify', 'Turn reminders on']],
+  uz: [['start', "O'yinni ochish"], ['pet', 'Petlaringiz holati'], ['invite', "Do'stni taklif qilish"], ['help', 'Buyruqlar'], ['stop', "Eslatmalarni o'chirish"], ['notify', 'Eslatmalarni yoqish']],
+  ru: [['start', 'Открыть игру'], ['pet', 'Состояние питомцев'], ['invite', 'Пригласить друга'], ['help', 'Команды'], ['stop', 'Выключить напоминания'], ['notify', 'Включить напоминания']],
+};
+
+/** Shown in an empty chat before the player presses Start, and on the bot's profile. */
+const ABOUT: Record<string, { description: string; short: string }> = {
+  en: {
+    description: 'Raise a cyber pet, send it on expeditions, fight in the arena and collect Gift Coins.\n\nPress Start 👇',
+    short: 'Raise a cyber pet, explore, fight and collect gifts.',
+  },
+  uz: {
+    description: "Kiber-pet boqing, uni ekspeditsiyaga yuboring, arenada jang qiling va Gift Coin yig'ing.\n\nStart tugmasini bosing 👇",
+    short: "Kiber-pet boqing, sayohat qiling, jang qiling va sovg'a yig'ing.",
+  },
+  ru: {
+    description: 'Растите кибер-питомца, отправляйте его в экспедиции, сражайтесь на арене и копите Gift Coin.\n\nНажмите Start 👇',
+    short: 'Растите кибер-питомца, исследуйте, сражайтесь и собирайте подарки.',
+  },
 };
 
 /**
@@ -78,6 +94,16 @@ export class TelegramSetupService implements OnApplicationBootstrap {
         commands: list.map(([command, description]) => ({ command, description })),
         ...(lang === 'en' ? {} : { language_code: lang }),
       });
+    }
+    // Only fills in what is empty: texts written in @BotFather stay.
+    for (const [lang, about] of Object.entries(ABOUT)) {
+      const language_code = lang === 'en' ? '' : lang;
+      const now = await this.call(token, 'getMyDescription', { language_code });
+      if (!now.description) await this.call(token, 'setMyDescription', { description: about.description, language_code });
+      const nowShort = await this.call(token, 'getMyShortDescription', { language_code });
+      if (!nowShort.short_description) {
+        await this.call(token, 'setMyShortDescription', { short_description: about.short, language_code });
+      }
     }
     this.logger.log(`Menu button opens ${appUrl}; commands set (en, uz, ru).`);
     if (info.last_error_message) this.logger.warn(`Telegram's last webhook error before this boot: ${info.last_error_message}`);

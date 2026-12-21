@@ -291,7 +291,7 @@ export class GameService {
       if (pet.hunger >= 95) throw new ConflictException('PET_NOT_HUNGRY');
 
       await this.ledger.debit({
-        idempotencyKey: `feed:${userId}:${petId}:${nowMs}`,
+        idempotencyKey: `feed:${userId}:${petId}:${this.store.newId('op')}`,
         userId,
         currency: CurrencyCode.SPARK,
         type: 'FEED_PET',
@@ -481,7 +481,7 @@ export class GameService {
       }
 
       await this.ledger.debit({
-        idempotencyKey: `boost:${userId}:${key}:${currentLevel + 1}:${nowMs}`,
+        idempotencyKey: `boost:${userId}:${key}:${currentLevel + 1}:${this.store.newId('op')}`,
         userId,
         currency: CurrencyCode.SPARK,
         type: 'PET_UPGRADE',
@@ -510,7 +510,7 @@ export class GameService {
           );
           if (pending >= 1) {
             await this.ledger.credit({
-              idempotencyKey: `autotap_preupgrade:${userId}:${nowMs}`,
+              idempotencyKey: `autotap_preupgrade:${userId}:${this.store.newId('op')}`,
               userId,
               currency: CurrencyCode.SPARK,
               type: 'TAP_REWARD',
@@ -712,7 +712,7 @@ export class GameService {
 
       boosts.lastAutoTapClaimMs = nowMs;
       await this.ledger.credit({
-        idempotencyKey: `autotap:${userId}:${nowMs}`,
+        idempotencyKey: `autotap:${userId}:${this.store.newId('op')}`,
         userId,
         currency: CurrencyCode.SPARK,
         type: 'TAP_REWARD',
@@ -797,7 +797,7 @@ export class GameService {
       const pet = this.requirePet(userId, petId);
       const cost = upgradeCostForLevel(pet.level, eco.upgradeBaseCostSpark, eco.upgradeCostMultiplier);
       await this.ledger.debit({
-        idempotencyKey: `upgrade:${userId}:${petId}:${attr}:${Date.now()}`,
+        idempotencyKey: `upgrade:${userId}:${petId}:${attr}:${this.store.newId('op')}`,
         userId,
         currency: CurrencyCode.SPARK,
         type: 'PET_UPGRADE',
@@ -1207,7 +1207,7 @@ export class GameService {
 
     return this.store.withLock(`egg:buy:${userId}`, async () => {
       await this.ledger.debit({
-        idempotencyKey: `buy_egg:${userId}:${tier}:${Date.now()}`,
+        idempotencyKey: `buy_egg:${userId}:${tier}:${this.store.newId('op')}`,
         userId,
         currency: item.costCurrency,
         type: 'PET_UPGRADE',

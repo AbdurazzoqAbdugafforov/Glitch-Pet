@@ -1,6 +1,6 @@
 import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { adminApi, send } from '../lib/api';
+import { ERRORS, adminApi, send } from '../lib/api';
 import { CURRENCY, ORDER_STATUS } from '../lib/labels';
 import { Badge, Button, Loaded, Page, Table, Tone, fmt, useUi, when } from '../components/ui';
 
@@ -41,7 +41,7 @@ export const OrdersSection: React.FC = () => {
                 <td className="whitespace-nowrap">{when(o.createdAt)}</td>
                 <td>
                   <Badge tone={tone}>{label}</Badge>
-                  {o.failureReason && <div className="mt-1 max-w-[16rem] text-[11px] text-slate-400">{o.failureReason}</div>}
+                  {o.failureReason && <div className="mt-1 max-w-[16rem] text-[11px] text-slate-400">{ERRORS[o.failureReason] ?? o.failureReason}</div>}
                 </td>
                 <td>
                   <div className="flex justify-end gap-2">

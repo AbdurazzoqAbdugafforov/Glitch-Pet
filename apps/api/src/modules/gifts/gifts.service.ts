@@ -505,6 +505,21 @@ export class GiftsService {
     const orderCurrency = order.paymentCurrency ?? CurrencyCode.SPARK;
     const orderAmount = order.paymentAmount ?? order.sparkAmount;
 
+    // No answer from Telegram: the gift may have arrived, so refunding could give it away for free.
+    // The order waits for an operator, who can complete or reject it.
+    if (!result.ok && result.errorMessage === 'TELEGRAM_NETWORK_ERROR') {
+      order.supportTicketId = this.store.newId('tkt');
+      order.failureReason = 'TELEGRAM_NO_ANSWER_CHECK_DELIVERY';
+      this.store.createAuditLog({
+        actorType: 'system',
+        action: 'GIFT_DELIVERY_UNCONFIRMED',
+        targetType: 'gift_redemption',
+        targetId: order.id,
+        after: { supportTicketId: order.supportTicketId },
+      });
+      return order;
+    }
+
     if (result.ok) {
       // Permanently capture reserved coins (SPARK or GIFT_CREDITS)
       await this.ledger.captureReserved({

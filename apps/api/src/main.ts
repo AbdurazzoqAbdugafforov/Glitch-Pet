@@ -56,18 +56,29 @@ async function bootstrap() {
     app.getHttpAdapter().getInstance().set('trust proxy', 1);
   }
 
-  // Per-IP throttle on login endpoints (password hashing is expensive; slows brute force).
+  // Requests without a body still get an object, so a missing body is a 400, not a crash (500).
+  app.use((req: any, _res: any, next: () => void) => {
+    req.body ??= {};
+    next();
+  });
+
+  // Per-IP throttle on login endpoints (password hashing is expensive; slows brute force),
+  // and a per-session one on everything else, well above what the app itself sends.
   const hits = new Map<string, { count: number; resetAt: number }>();
+  const SESSION_LIMIT = 600;
   const LIMITS: Array<[string, number]> = [
     ['/v1/auth/admin/login', 10],
     ['/v1/auth/', 60],
   ];
   app.use((req: any, res: any, next: () => void) => {
     const p: string = req.path || '';
-    const rule = req.method === 'POST' ? LIMITS.find(([prefix]) => p.startsWith(prefix)) : undefined;
+    const session = String(req.headers.authorization || '').slice(-43);
+    const rule =
+      (req.method === 'POST' ? LIMITS.find(([prefix]) => p.startsWith(prefix)) : undefined) ??
+      (session ? (['session', SESSION_LIMIT] as [string, number]) : undefined);
     if (!rule) return next();
     const now = Date.now();
-    const key = `${rule[0]}|${req.ip}`;
+    const key = `${rule[0]}|${rule[0] === 'session' ? session : req.ip}`;
     const cur = hits.get(key);
     if (!cur || cur.resetAt <= now) {
       hits.set(key, { count: 1, resetAt: now + 60_000 });

@@ -45,7 +45,7 @@ export class GameController {
     if (body.locale && Object.values(LocaleCode).includes(body.locale)) {
       req.player.locale = body.locale;
     }
-    if (body.displayName && body.displayName.trim().length >= 2) {
+    if (typeof body.displayName === 'string' && body.displayName.trim().length >= 2) {
       req.player.displayName = body.displayName.trim().slice(0, 64);
     }
     return { user: req.player };

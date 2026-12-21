@@ -326,6 +326,9 @@ export interface ReferralRecord {
   rewardSparkPaid: number;
   rewardDnaPaid: number;
   createdAt: string;
+  /** The bot told the inviter that the friend joined / became active. */
+  joinNotified?: boolean;
+  activeNotified?: boolean;
 }
 
 export interface BattleRecord {
@@ -690,6 +693,12 @@ export class StoreService {
     this.battles = this.battles.filter((r) => !isOwn(r));
     this.notifications = this.notifications.filter((r) => !isOwn(r));
     for (const k of this.claimedAchievements) if (k.startsWith(`${userId}:`)) this.claimedAchievements.delete(k);
+  }
+
+  /** Demo staff accounts have passwords written in this file: never keep them in production, even from an old database. */
+  public removeDemoAdmins(): void {
+    if (isDemoEnv()) return;
+    for (const id of ['adm_finance', 'adm_mod', 'adm_support']) this.adminUsers.delete(id);
   }
 
   public newId(prefix: string): string {

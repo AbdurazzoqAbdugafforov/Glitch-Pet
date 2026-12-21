@@ -39,6 +39,7 @@ Base URL: `/v1`
 - `GET /v1/ads/monetag/postback?secret=…&ymid={ymid}&event_type={event_type}&reward_event_type={reward_event_type}&estimated_price={estimated_price}&telegram_id={telegram_id}` — Monetag server postback; the only way rewards are granted in production.
 - `POST /v1/ads/rewarded` — Sandbox only: reward without a provider.
 - `GET /v1/referrals` — Unique Telegram deep link & qualified referral stats.
+- `POST /v1/referrals/share` — `{messageId}` of a picture invite for `WebApp.shareMessage`, or null.
 - `POST /v1/battles/fight` — Body `{ petId, tier, stance }`. Deterministic server-seeded battle; costs the pet's own energy, mood adds a small power bonus.
 - `GET /v1/battles/history` — Recent battle logs.
 - `GET /v1/leaderboard?category=power|spark|battles|referrals` — Season rankings.

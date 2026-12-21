@@ -55,6 +55,9 @@ export interface GiftDeliveryResult {
   isSandbox: boolean;
 }
 
+/** Pictures in the Mini App's public/bot folder; the welcome and invite ones carry text per language. */
+export type BotImage = `welcome-${'uz' | 'ru' | 'en'}` | `invite-${'uz' | 'ru' | 'en'}` | 'back' | 'hungry';
+
 /** 'unavailable': Telegram could not tell us, which is not the player's fault. */
 export type ChannelMembership = 'member' | 'not_member' | 'unavailable';
 export type ChannelProblem = 'CHANNEL_NOT_FOUND' | 'CHANNEL_BOT_NOT_ADMIN' | 'CHANNEL_CHECK_FAILED';
@@ -339,6 +342,73 @@ export class TelegramGiftAdapter implements IGiftProviderAdapter {
       disable_web_page_preview: true,
     });
     return { ok: res.ok, sandbox: false, error: res.description };
+  }
+
+  /** Public address of a bot picture, or null when this server has no https address (local development). */
+  private imageUrl(image: BotImage): string | null {
+    const base = process.env.TELEGRAM_MINI_APP_URL || '';
+    return base.startsWith('https://') ? new URL(`/bot/${image}.jpg`, base).href : null;
+  }
+
+  /** file_id of pictures Telegram already has, so each is downloaded from us only once per run. */
+  private readonly imageFileIds = new Map<BotImage, string>();
+
+  /** A picture with text under it. Falls back to plain text, so the player always gets an answer. */
+  public async sendPhoto(
+    chatId: string,
+    image: BotImage,
+    caption: string,
+    replyMarkup?: Record<string, unknown>,
+  ): Promise<{ ok: boolean; sandbox: boolean; error?: string }> {
+    const url = this.imageUrl(image);
+    if (!url || !this.hasRealBotToken()) return this.sendMessage(chatId, caption, replyMarkup);
+    const res = await this.callTelegramApi<{ photo?: { file_id: string }[] }>('sendPhoto', {
+      chat_id: chatId,
+      photo: this.imageFileIds.get(image) ?? url,
+      caption,
+      parse_mode: 'HTML',
+      reply_markup: replyMarkup,
+    });
+    if (res.ok) {
+      const fileId = res.result?.photo?.at(-1)?.file_id;
+      if (fileId) this.imageFileIds.set(image, fileId);
+      return { ok: true, sandbox: false };
+    }
+    // Only a refused picture is worth a second try: 403 means the player blocked the bot,
+    // and after a timeout the picture may have arrived.
+    if (res.error_code !== 400) return { ok: false, sandbox: false, error: res.description };
+    this.logger.warn(`Bot picture ${image} refused: ${res.description}`);
+    this.imageFileIds.delete(image);
+    return this.sendMessage(chatId, caption, replyMarkup);
+  }
+
+  /** Prepares a picture message that the player can send to any chat from the Mini App (WebApp.shareMessage). */
+  public async prepareShareMessage(
+    telegramUserId: string,
+    image: BotImage,
+    caption: string,
+    button: { text: string; url: string },
+  ): Promise<string | null> {
+    const url = this.imageUrl(image);
+    if (this.mode === 'sandbox' || !url) return null;
+    const res = await this.callTelegramApi<{ id: string }>('savePreparedInlineMessage', {
+      user_id: Number(telegramUserId),
+      result: {
+        type: 'photo',
+        id: 'invite',
+        photo_url: url,
+        thumbnail_url: url,
+        photo_width: 1280,
+        photo_height: 720,
+        caption,
+        reply_markup: { inline_keyboard: [[button]] },
+      },
+      allow_user_chats: true,
+      allow_group_chats: true,
+      allow_channel_chats: true,
+    });
+    if (!res.ok) this.logger.warn(`Invite picture could not be prepared: ${res.description}`);
+    return res.result?.id ?? null;
   }
 
   public async verifyChannelMembership(telegramUserId: string, chatId: string): Promise<ChannelMembership> {

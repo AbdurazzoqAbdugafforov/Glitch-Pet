@@ -34,6 +34,7 @@ export const ERRORS: Record<string, string> = {
   METRIC_DOES_NOT_FIT_DAILY: 'Bu shart kunlik vazifaga mos emas: hisobi har kuni yangilanmaydi',
   METRIC_DOES_NOT_FIT_WEEKLY: 'Bu shart haftalik vazifaga mos emas: hisobi hech qachon yangilanmaydi',
   CHANNEL_REQUIRED: 'Kanal nomini yozing, masalan @kanal',
+  TELEGRAM_NO_ANSWER_CHECK_DELIVERY: 'Telegram javob bermadi. Sovg‘a yetib borganini tekshiring, keyin yakunlang yoki rad eting',
   CHANNEL_NOT_FOUND: 'Telegram bunday kanalni topmadi. Kanal nomini tekshiring',
   CHANNEL_BOT_NOT_ADMIN: 'Bot bu kanalda admin emas, obunani tekshira olmaydi. Uni kanalga admin qilib qo‘shing',
   CHANNEL_LINK_MISMATCH: 'Havola boshqa kanalga olib boradi. “Tahrirlash”ni ochib, qayta saqlang',

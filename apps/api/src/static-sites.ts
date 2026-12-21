@@ -22,7 +22,22 @@ export function mountStaticSites(app: INestApplication): boolean {
   // Admin console: never framed.
   if (fs.existsSync(adminDir)) {
     const adminHeaders = helmet({
-      contentSecurityPolicy: false, // Google Fonts + inline styles from the build
+      // Only our own scripts run and only our own API is called, so injected code could not send the admin token away.
+      contentSecurityPolicy: {
+        useDefaults: false,
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
+          fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
+          imgSrc: ["'self'", 'data:', 'https:'],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'none'"],
+          formAction: ["'self'"],
+          frameAncestors: ["'none'"],
+        },
+      },
       frameguard: { action: 'deny' },
     });
     server.use('/admin', adminHeaders, express.static(adminDir, { index: false, maxAge: '1h' }));

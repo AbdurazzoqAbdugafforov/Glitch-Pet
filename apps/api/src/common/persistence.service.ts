@@ -269,6 +269,7 @@ export class PersistenceService implements OnModuleInit, OnApplicationShutdown {
     }
 
     this.store.applyCatalogDeletions();
+    this.store.removeDemoAdmins();
 
     const disabledSponsors = disableWeakSponsorSecrets(this.store.sponsors);
     if (disabledSponsors > 0) {
