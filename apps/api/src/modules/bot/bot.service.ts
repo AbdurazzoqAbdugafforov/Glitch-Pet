@@ -219,10 +219,12 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
     switch (cmd) {
       case '/start': {
         const isRef = !!arg && /^ref_[A-Za-z0-9-]{3,32}$/.test(arg);
+        // A new player is linked when the game opens; one who opened it first is linked here.
+        const linked = isRef && !!user && this.store.linkReferral(user, arg);
         if (isRef && !user) this.store.pendingBotReferrals.set(telegramId, arg);
         const name = escapeHtml(message.from?.first_name || 'friend');
         const body = user
-          ? `${fill(t.welcome_back, { name })}\n\n${this.petStatusText(user, lang)}`
+          ? `${fill(t.welcome_back, { name })}\n\n${this.petStatusText(user, lang)}${linked ? t.welcome_ref : ''}`
           : fill(t.welcome, { name }) + (isRef ? t.welcome_ref : '');
         await this.telegram.sendPhoto(chatId, `welcome-${lang}`, body, this.openButton(lang, user));
         return { handled: 'start' };

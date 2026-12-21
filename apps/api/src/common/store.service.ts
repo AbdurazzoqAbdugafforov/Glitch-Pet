@@ -533,6 +533,9 @@ export interface FraudEventRecord {
  * Authoritative Data Store with per-key async mutex locks (mirrors PostgreSQL
  * row-level SELECT ... FOR UPDATE transactions) and immutable ledger integrity.
  */
+/** How long after signing up a player can still open a friend's invite link. */
+const REFERRAL_LINK_WINDOW_MS = 3 * 24 * 3600 * 1000;
+
 @Injectable()
 export class StoreService {
   private static readonly seedHashCache = new Map<string, string>();
@@ -693,6 +696,35 @@ export class StoreService {
     this.battles = this.battles.filter((r) => !isOwn(r));
     this.notifications = this.notifications.filter((r) => !isOwn(r));
     for (const k of this.claimedAchievements) if (k.startsWith(`${userId}:`)) this.claimedAchievements.delete(k);
+  }
+
+  /**
+   * Records who invited a player, once. Also accepts a link opened shortly after signing up: the game
+   * can load before the bot has handled the /start link (for example while the server wakes up).
+   */
+  public linkReferral(user: UserRecord, startParam?: string): boolean {
+    if (!startParam || user.referredByUserId) return false;
+    const code = startParam.replace(/^ref_/, '').toUpperCase();
+    const referrer = this.users.get(this.usersByReferralCode.get(code) ?? '');
+    if (!referrer || referrer.id === user.id) return false;
+    if (Date.now() - Date.parse(user.createdAt) > REFERRAL_LINK_WINDOW_MS) return false;
+    // Someone who was here first can't have been invited; this also rules out inviting each other.
+    if (Date.parse(referrer.createdAt) > Date.parse(user.createdAt)) return false;
+
+    user.referredByUserId = referrer.id;
+    const id = this.newId('ref');
+    // Paid out only after the friend's qualifying expedition.
+    this.referrals.set(id, {
+      id,
+      referrerId: referrer.id,
+      refereeId: user.id,
+      refereeName: user.displayName,
+      isQualified: false,
+      rewardSparkPaid: 0,
+      rewardDnaPaid: 0,
+      createdAt: new Date().toISOString(),
+    });
+    return true;
   }
 
   /** Demo staff accounts have passwords written in this file: never keep them in production, even from an old database. */

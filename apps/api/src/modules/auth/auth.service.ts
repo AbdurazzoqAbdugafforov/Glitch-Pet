@@ -126,6 +126,7 @@ export class AuthService {
           existing.lastActiveDay = today;
         }
         existing.lastLoginAt = new Date().toISOString();
+        this.store.linkReferral(existing, params.startParam);
         return existing;
       }
 
@@ -144,18 +145,9 @@ export class AuthService {
       do referralCode = `GP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       while (this.store.usersByReferralCode.has(referralCode));
 
-      // Validate referral code (prevent self-referral and invalid loops)
-      let referredByUserId: string | undefined;
       // Mini App start_param wins; otherwise use the code captured by the bot /start link.
       const startParam = params.startParam || this.store.pendingBotReferrals.get(params.telegramId);
       this.store.pendingBotReferrals.delete(params.telegramId);
-      if (startParam) {
-        const refCode = startParam.replace(/^ref_/, '').toUpperCase();
-        const referrerId = this.store.usersByReferralCode.get(refCode);
-        if (referrerId && referrerId !== userId) {
-          referredByUserId = referrerId;
-        }
-      }
 
       const now = new Date().toISOString();
       const user: UserRecord = {
@@ -166,7 +158,6 @@ export class AuthService {
         locale,
         status: UserStatus.ACTIVE,
         referralCode,
-        referredByUserId,
         onboardingCompleted: false,
         loginStreak: 1,
         activeDays: 1,
@@ -233,19 +224,7 @@ export class AuthService {
       });
 
       // Record pending referral (only paid out after qualifying gameplay action!)
-      if (referredByUserId) {
-        const refId = this.store.newId('ref');
-        this.store.referrals.set(refId, {
-          id: refId,
-          referrerId: referredByUserId,
-          refereeId: user.id,
-          refereeName: user.displayName,
-          isQualified: false,
-          rewardSparkPaid: 0,
-          rewardDnaPaid: 0,
-          createdAt: now,
-        });
-      }
+      this.store.linkReferral(user, startParam);
 
       this.store.pushNotification(
         user.id,

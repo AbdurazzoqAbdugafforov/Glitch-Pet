@@ -116,6 +116,37 @@ describe('Bot pictures, invites and hardening', () => {
     expect((await bot.runReminderTick()).friends).toBe(0);
   });
 
+  it('counts a friend who opened the game before the bot saw the invite link', async () => {
+    const inviter = await login('80');
+    store.users.get(inviter.id)!.createdAt = '2026-01-01T00:00:00.000Z';
+    const friend = await login('81');
+    await say(81, `/start ref_${inviter.referralCode}`);
+    await say(81, `/start ref_${inviter.referralCode}`);
+    const overview = engagement.getReferralOverview(inviter.id);
+    expect(overview.totalInvited).toBe(1);
+    expect(overview.referrals[0]).toMatchObject({ refereeId: friend.id, isQualified: false, expeditionsDone: 0 });
+    expect(calls[0].body.caption).toContain('A friend invited you');
+
+    // The bonus still needs the first expedition.
+    const pet = game.getUserPets(friend.id)[0];
+    const t0 = Date.now();
+    const { expedition } = await game.startExpedition(friend.id, { petId: pet.id, locationId: 'sunny-meadow' }, t0);
+    await game.claimExpedition(friend.id, expedition.id, t0 + 31 * 60_000);
+    expect(engagement.getReferralOverview(inviter.id).qualifiedCount).toBe(1);
+  });
+
+  it('does not let old players, inviters or the player themselves be counted as invited', async () => {
+    const first = await login('90');
+    const second = await login('91');
+    store.users.get(first.id)!.createdAt = new Date(Date.now() - 3600_000).toISOString();
+    await say(90, `/start ref_${first.referralCode}`);
+    await say(90, `/start ref_${second.referralCode}`); // joined before the "inviter"
+    store.users.get(first.id)!.createdAt = '2026-01-01T00:00:00.000Z';
+    store.users.get(second.id)!.createdAt = '2026-02-01T00:00:00.000Z';
+    await say(91, `/start ref_${first.referralCode}`); // long-time player
+    expect(store.referrals.size).toBe(0);
+  });
+
   it('charges for every purchase, even several in the same millisecond', async () => {
     const user = await login('50');
     const wallet = store.getWallet(user.id, CurrencyCode.SPARK);

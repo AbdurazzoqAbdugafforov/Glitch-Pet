@@ -493,6 +493,9 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
     }
   };
 
+  const needed = r.qualifyingExpeditionsRequired ?? 1;
+  const waiting = r.totalInvited - r.qualifiedCount;
+
   const share = async () => {
     haptic('light');
     const app = (window as any).Telegram?.WebApp;
@@ -536,7 +539,7 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
         />
         <div className="p-5 pt-4">
         <p className="text-sm font-medium text-ink-soft">
-          {t('invite_desc').replace('{n}', String(r.qualifyingExpeditionsRequired ?? 1))}
+          {t('invite_desc').replace('{n}', String(needed))}
         </p>
         <div className="mt-3 flex justify-center gap-3">
           <span className="chip bg-gold/15 px-3 py-1.5 text-gold-light">
@@ -562,6 +565,12 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
         <Stat label={t('ref_qualified')} value={r.qualifiedCount} />
         <Stat label={t('ref_earned')} value={<span className="inline-flex items-center gap-1 text-gold-light"><SparkIcon size={14} />{fmt(r.totalSparkEarned)}</span>} />
       </div>
+
+      {waiting > 0 && (
+        <p className="card border-gold/25 bg-gold/[0.06] p-3.5 text-sm font-medium text-ink-soft">
+          {t('ref_waiting_hint').replace('{w}', String(waiting)).replace('{n}', String(needed))}
+        </p>
+      )}
 
       {referralMissions.length > 0 && (
         <section className="space-y-2">
@@ -618,7 +627,9 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, l
             <div key={x.id} className="flex items-center justify-between py-3 text-sm font-bold">
               <span className="truncate">{x.refereeName ?? x.refereeUsername ?? `#${String(x.refereeId ?? x.id).slice(-5)}`}</span>
               <span className={`chip ${x.isQualified ? 'bg-gold/15 text-gold-light' : 'bg-white/[0.07] text-ink-soft'}`}>
-                {x.isQualified ? `✓ ${t('ref_active')}` : t('ref_waiting')}
+                {x.isQualified
+                  ? `✓ ${t('ref_active')}`
+                  : `${t('ref_waiting')} ${Math.min(x.expeditionsDone ?? 0, needed)}/${needed}`}
               </span>
             </div>
           ))}

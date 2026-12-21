@@ -571,6 +571,7 @@ export class EngagementService {
         return {
           ...r,
           activeDays,
+          expeditionsDone: referee?.totalExpeditions ?? 0,
           isGiftEligible: r.isQualified && activeDays >= minActiveDaysForGift,
         };
       });
