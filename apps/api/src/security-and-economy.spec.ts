@@ -866,6 +866,118 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
     }
   });
 
+  describe('24c. Ad placements', () => {
+    const watch = (userId: string, placement: string, targetId?: string) =>
+      engagement.recordRewardedAdWatch(userId, 'test', `imp_${Math.random()}`, { placement, targetId });
+    const spark = (id: string) => store.getWallet(id, CurrencyCode.SPARK).available;
+    const gift = (id: string) => store.getWallet(id, CurrencyCode.GIFT_CREDITS).available;
+    const setup = async (telegramId: string) => {
+      const { user } = await auth.authenticateSandbox({ telegramId, username: `ads_${telegramId}` });
+      const pet = game.getUserPets(user.id)[0] ?? Array.from(store.pets.values()).find((p) => p.userId === user.id)!;
+      return { user, pet };
+    };
+
+    it('doubles an expedition\'s SPARK once, only after it was collected, with no Gift Coins', async () => {
+      const { user, pet } = await setup('6101');
+      const t0 = Date.now() - 31 * 60_000;
+      const { expedition } = await game.startExpedition(user.id, { petId: pet.id, locationId: 'sunny-meadow' }, t0);
+      await expect(watch(user.id, 'expedition_double', expedition.id)).rejects.toThrow(/EXPEDITION_NOT_FINISHED/);
+      const claimed = await game.claimExpedition(user.id, expedition.id);
+      const won = claimed.expedition.result!.spark;
+      const before = spark(user.id);
+      const giftBefore = gift(user.id);
+      const res = await watch(user.id, 'expedition_double', expedition.id);
+      expect((res as any).rewardSpark).toBe(won);
+      expect(spark(user.id)).toBe(before + won);
+      expect(gift(user.id)).toBe(giftBefore);
+      await expect(watch(user.id, 'expedition_double', expedition.id)).rejects.toThrow(/REWARD_ALREADY_DOUBLED/);
+      // Another player cannot use this expedition
+      const { user: other } = await setup('6102');
+      await expect(watch(other.id, 'expedition_double', expedition.id)).rejects.toThrow(/EXPEDITION_NOT_FOUND/);
+    });
+
+    it('shortens an active expedition by 30 minutes and brings the pet home with it', async () => {
+      const { user, pet } = await setup('6103');
+      pet.level = 50;
+      pet.energy = 100;
+      const { expedition } = await game.startExpedition(user.id, { petId: pet.id, locationId: 'whisper-woods' });
+      await watch(user.id, 'expedition_speedup', expedition.id);
+      const exp = store.expeditions.get(expedition.id)!;
+      expect(exp.endsAtMs).toBe(expedition.endsAtMs - 30 * 60_000);
+      expect(pet.awayUntilMs).toBe(exp.endsAtMs);
+      // Energy cannot be bought for a pet that is away
+      await expect(watch(user.id, 'energy', pet.id)).rejects.toThrow(/PET_ON_EXPEDITION/);
+    });
+
+    it('adds 50 energy up to the maximum, at most 3 times a day, apart from the bonus video limit', async () => {
+      const { user, pet } = await setup('6104');
+      const drain = (energy: number) => Object.assign(pet, { energy, needsUpdatedMs: Date.now() });
+      drain(10);
+      await watch(user.id, 'energy', pet.id);
+      expect(pet.energy).toBeCloseTo(60, 0);
+      drain(80);
+      await watch(user.id, 'energy', pet.id);
+      expect(pet.energy).toBe(100);
+      await expect(watch(user.id, 'energy', pet.id)).rejects.toThrow(/ENERGY_ALREADY_FULL/);
+      drain(0);
+      await watch(user.id, 'energy', pet.id);
+      drain(0);
+      await expect(watch(user.id, 'energy', pet.id)).rejects.toThrow(/DAILY_AD_LIMIT_REACHED/);
+      const p = game.getProfilePayload(user.id);
+      expect(p.ads.left.energy).toBe(0);
+      expect(p.economy.dailyAdsUsed).toBe(0);
+      expect(gift(user.id)).toBe(0);
+    });
+
+    it('gives one extra turbo and one extra full energy only after the free ones are used', async () => {
+      const { user, pet } = await setup('6105');
+      await expect(watch(user.id, 'booster_turbo')).rejects.toThrow(/FREE_BOOSTER_AVAILABLE/);
+      const boosts = store.ensureUserBoosts(user, Date.now());
+      boosts.dailyTurboUsed = 3;
+      boosts.dailyFullEnergyUsed = 3;
+      await watch(user.id, 'booster_turbo');
+      expect(boosts.turboUntilMs).toBeGreaterThan(Date.now());
+      boosts.turboUntilMs = 0;
+      await expect(watch(user.id, 'booster_turbo')).rejects.toThrow(/DAILY_AD_LIMIT_REACHED/);
+      Object.assign(pet, { energy: 0, needsUpdatedMs: Date.now() });
+      await watch(user.id, 'booster_full_energy', pet.id);
+      expect(pet.energy).toBe(100);
+      await expect(watch(user.id, 'nonsense')).rejects.toThrow(/INVALID_AD_PLACEMENT/);
+    });
+
+    it('applies the effect once through the Monetag postback, and not for unpaid views', async () => {
+      const prev = { zone: process.env.MONETAG_ZONE_ID, secret: process.env.MONETAG_POSTBACK_SECRET };
+      process.env.MONETAG_ZONE_ID = '1234567';
+      process.env.MONETAG_POSTBACK_SECRET = 'test-monetag-secret-0123456789';
+      try {
+        const { user, pet } = await setup('6106');
+        Object.assign(pet, { energy: 0, needsUpdatedMs: Date.now() });
+        const start = async () =>
+          ((await engagement.startRewardedAd(user.id, { placement: 'energy', targetId: pet.id })) as any).ymid;
+        const post = (ymid: string, kind: string) =>
+          engagement.handleMonetagPostback({
+            secret: process.env.MONETAG_POSTBACK_SECRET,
+            ymid,
+            event_type: 'impression',
+            reward_event_type: kind,
+            telegram_id: '6106',
+          });
+        await post(await start(), 'non_valued');
+        expect(pet.energy).toBeLessThan(1);
+        const ymid = await start();
+        await Promise.all([post(ymid, 'valued'), post(ymid, 'valued')]);
+        expect(pet.energy).toBeCloseTo(50, 0);
+        expect(engagement.getRewardedAdStatus(user.id, ymid).status).toBe('VERIFIED');
+        expect(gift(user.id)).toBe(0);
+      } finally {
+        if (prev.zone === undefined) delete process.env.MONETAG_ZONE_ID;
+        else process.env.MONETAG_ZONE_ID = prev.zone;
+        if (prev.secret === undefined) delete process.env.MONETAG_POSTBACK_SECRET;
+        else process.env.MONETAG_POSTBACK_SECRET = prev.secret;
+      }
+    });
+  });
+
   it('S1. Sponsor webhook pays only that sponsor\'s own active webhook mission, for a real player, within caps', async () => {
     const { user } = await auth.authenticateSandbox({ telegramId: '7101', username: 'sec_sponsor' });
     const sponsor = store.sponsors.get('spon_ton_arcade')!;

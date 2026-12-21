@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Award, BatteryCharging, Bot, Check, ChevronRight, Compass, Flame, Gauge, Hand, Lock, Rocket, Zap } from 'lucide-react';
+import { Award, BatteryCharging, Bot, Check, ChevronRight, Compass, Flame, Gauge, Hand, Lock, PlayCircle, Rocket, Zap } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { EggArt } from '../components/EggArt';
 import { ExpeditionResult } from '../components/ExpeditionResult';
@@ -21,6 +21,7 @@ import {
 } from '../components/ui';
 import { apiRequest } from '../lib/api';
 import { fmt, formatDuration, projectNeeds } from '../lib/game';
+import { type AdPlacement, useRewardedAd } from '../lib/useRewardedAd';
 
 interface Floater {
   id: number;
@@ -45,6 +46,7 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
   const flushPromiseRef = useRef<Promise<void> | null>(null);
   const petIdRef = useRef<string | undefined>(pet?.id);
   const queryClient = useQueryClient();
+  const { adBusy, watch } = useRewardedAd({ t, notify, fail, onRefresh });
   const now = useNow(1000) + (profile.clockSkewMs ?? 0);
 
   /**
@@ -235,6 +237,37 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
       haptic('success');
     });
 
+  const adsLeft = profile.ads?.left ?? {};
+  const energyGain = profile.ads?.energyGain ?? 50;
+  const speedupTime = formatDuration(profile.ads?.speedupSec ?? 1800, t);
+
+  /** Taps still in the queue spend energy, so save them before the server adds any. */
+  const watchFor = async (placement: AdPlacement, targetId: string | undefined, doneText: string) => {
+    if (pendingTapsRef.current > 0) await flushTaps();
+    if (!(await watch(placement, targetId))) return false;
+    notify(doneText);
+    return true;
+  };
+
+  const doubleSpark = async () => {
+    const expId = result?.expedition?.id;
+    if (!expId) return;
+    const got = await watch('expedition_double', expId);
+    if (!got) return;
+    notify(`${t('ad_thanks')} (+${fmt(got.rewardSpark ?? 0)} SPARK)`);
+    setResult((cur: any) =>
+      cur?.expedition?.id === expId
+        ? { ...cur, expedition: { ...cur.expedition, result: { ...cur.expedition.result, sparkDoubled: true } } }
+        : cur,
+    );
+  };
+
+  // With the free daily boosters used up, one more of each is available for an ad.
+  const adFullEnergy = !!boosts && boosts.daily.fullEnergyRemaining <= 0 && (adsLeft.booster_full_energy ?? 0) > 0;
+  const adTurbo = !!boosts && boosts.daily.turboRemaining <= 0 && (adsLeft.booster_turbo ?? 0) > 0;
+  const showEnergyAd =
+    !isAway && !turboActive && (energyPct < 35 || liveEnergy < 20) && (adsLeft.energy ?? 0) > 0;
+
   const checkIn = profile.dailyCheckIn;
   const progress = exp ? Math.min(100, ((now - exp.startedAtMs) / (exp.endsAtMs - exp.startedAtMs)) * 100) : 0;
 
@@ -344,6 +377,18 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
           </AnimatePresence>
         </div>
 
+        {isAway && (adsLeft.expedition_speedup ?? 0) > 0 && (
+          <button
+            type="button"
+            disabled={adBusy || !!busy}
+            onClick={() => void watchFor('expedition_speedup', exp.id, t('ad_speedup_done').replace('{time}', speedupTime))}
+            className="btn mt-5 w-full border border-gold/40 bg-gold/15 py-3 text-sm text-gold-light"
+          >
+            <PlayCircle className="h-5 w-5" aria-hidden="true" />
+            {adBusy ? t('ad_loading') : t('ad_speedup').replace('{time}', speedupTime)}
+          </button>
+        )}
+
         {isBack && (
           <div className="mt-4 w-full space-y-2 text-center">
             <div className="text-base font-extrabold text-gold-light">{t('back_title').replace('{pet}', pet.nickname)}</div>
@@ -381,6 +426,17 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
             <span>+{Math.round(pet.energyRegenPerHour ?? 6)}{t('boost_per_hour')}</span>
           </div>
           <ProgressBar value={(liveXp / Math.max(1, pet.xpRequired)) * 100} color="rgba(255,255,255,0.45)" height={3} />
+          {showEnergyAd && (
+            <button
+              type="button"
+              disabled={adBusy || !!busy}
+              onClick={() => void watchFor('energy', pet.id, t('ad_energy_done').replace('{n}', String(energyGain)))}
+              className="btn w-full border border-gold/40 bg-gold/15 py-3 text-sm text-gold-light"
+            >
+              <PlayCircle className="h-5 w-5" aria-hidden="true" />
+              {adBusy ? t('ad_loading') : t('ad_energy').replace('{n}', String(energyGain))}
+            </button>
+          )}
         </div>
       </section>
 
@@ -577,9 +633,18 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  disabled={!!busy || boosts.daily.fullEnergyRemaining <= 0 || liveEnergy >= maxEnergy}
-                  onClick={() =>
-                    act(
+                  disabled={
+                    !!busy ||
+                    adBusy ||
+                    liveEnergy >= maxEnergy ||
+                    (adFullEnergy ? isAway : boosts.daily.fullEnergyRemaining <= 0)
+                  }
+                  onClick={async () => {
+                    if (adFullEnergy) {
+                      if (await watchFor('booster_full_energy', pet.id, t('boost_activated'))) setBoostsOpen(false);
+                      return;
+                    }
+                    void act(
                       'daily:fullEnergy',
                       '/v1/boosts/daily',
                       { booster: 'fullEnergy', petId: pet.id },
@@ -587,27 +652,37 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
                         notify(t('boost_activated'));
                         setBoostsOpen(false);
                       },
-                    )
-                  }
+                    );
+                  }}
                   className="card flex cursor-pointer flex-col items-start gap-1.5 p-3.5 text-left transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div className="flex w-full items-center justify-between">
                     <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gold/20 text-gold-light">
                       <Zap className="h-5 w-5 fill-current" aria-hidden="true" />
                     </span>
-                    <span className="chip bg-white/[0.08] text-[11px] text-white">
-                      {boosts.daily.fullEnergyRemaining}/{boosts.daily.fullEnergyLimit}
-                    </span>
+                    {adFullEnergy ? (
+                      <span className="chip bg-gold/20 text-[11px] text-gold-light">
+                        <PlayCircle className="h-3 w-3" aria-hidden="true" />+1
+                      </span>
+                    ) : (
+                      <span className="chip bg-white/[0.08] text-[11px] text-white">
+                        {boosts.daily.fullEnergyRemaining}/{boosts.daily.fullEnergyLimit}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[14px] font-bold leading-tight text-white">{t('boost_full_energy')}</div>
-                  <div className="text-[11px] font-medium leading-snug text-ink-soft">{t('boost_full_energy_desc')}</div>
+                  <div className="text-[11px] font-medium leading-snug text-ink-soft">{adFullEnergy ? t('ad_extra_booster') : t('boost_full_energy_desc')}</div>
                 </button>
 
                 <button
                   type="button"
-                  disabled={!!busy || boosts.daily.turboRemaining <= 0 || turboActive}
-                  onClick={() =>
-                    act(
+                  disabled={!!busy || adBusy || turboActive || (!adTurbo && boosts.daily.turboRemaining <= 0)}
+                  onClick={async () => {
+                    if (adTurbo) {
+                      if (await watchFor('booster_turbo', undefined, `${t('boost_turbo_active')}!`)) setBoostsOpen(false);
+                      return;
+                    }
+                    void act(
                       'daily:turbo',
                       '/v1/boosts/daily',
                       { booster: 'turbo', petId: pet.id },
@@ -615,20 +690,26 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
                         notify(`${t('boost_turbo_active')}!`);
                         setBoostsOpen(false);
                       },
-                    )
-                  }
+                    );
+                  }}
                   className="card flex cursor-pointer flex-col items-start gap-1.5 p-3.5 text-left transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div className="flex w-full items-center justify-between">
                     <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-candy-orange/20 text-candy-orange">
                       <Flame className="h-5 w-5" aria-hidden="true" />
                     </span>
-                    <span className="chip bg-white/[0.08] text-[11px] text-white">
-                      {boosts.daily.turboRemaining}/{boosts.daily.turboLimit}
-                    </span>
+                    {adTurbo ? (
+                      <span className="chip bg-gold/20 text-[11px] text-gold-light">
+                        <PlayCircle className="h-3 w-3" aria-hidden="true" />+1
+                      </span>
+                    ) : (
+                      <span className="chip bg-white/[0.08] text-[11px] text-white">
+                        {boosts.daily.turboRemaining}/{boosts.daily.turboLimit}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[14px] font-bold leading-tight text-white">{t('boost_turbo')}</div>
-                  <div className="text-[11px] font-medium leading-snug text-ink-soft">{t('boost_turbo_desc')}</div>
+                  <div className="text-[11px] font-medium leading-snug text-ink-soft">{adTurbo ? t('ad_extra_booster') : t('boost_turbo_desc')}</div>
                 </button>
               </div>
             </div>
@@ -728,7 +809,13 @@ export const HomeView: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, f
         )}
       </Sheet>
 
-      <ExpeditionResult result={result} onClose={() => setResult(null)} t={t} />
+      <ExpeditionResult
+        result={result}
+        onClose={() => setResult(null)}
+        t={t}
+        onDouble={(adsLeft.expedition_double ?? 0) > 0 ? doubleSpark : undefined}
+        doubleBusy={adBusy}
+      />
     </div>
   );
 };

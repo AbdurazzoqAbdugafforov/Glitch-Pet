@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import {
+  AD_PLACEMENT_CONFIG,
+  AdPlacement,
   AdminRoleCode,
   CurrencyCode,
   DEFAULT_ECONOMY_CONFIG,
@@ -231,6 +233,8 @@ export interface ExpeditionRecord {
     giftCoins: number;
     leveledUp: boolean;
     egg?: { id: string; tier: "COMMON" | "RARE" | "MYTHIC"; name: string };
+    /** SPARK was doubled by a rewarded ad. */
+    sparkDoubled?: boolean;
   };
 }
 
@@ -292,6 +296,10 @@ export interface AdEventRecord {
   confirmedRevenueUsd: number;
   verificationStatus: 'PENDING' | 'VERIFIED' | 'REJECTED';
   createdAt: string;
+  /** Missing on records from before placements existed: those are 'bonus'. */
+  placement?: AdPlacement;
+  /** Expedition id or pet id the ad's effect applies to. */
+  targetId?: string;
 }
 
 export interface ReferralRecord {
@@ -561,6 +569,25 @@ export class StoreService {
   /**
    * Serializes concurrent critical sections per lock key (prevents race conditions & double-spends).
    */
+  /** Paid ad views today (UTC) from one placement. */
+  public countVerifiedAdsToday(userId: string, placement: AdPlacement, nowMs = Date.now()): number {
+    const today = new Date(nowMs).toISOString().slice(0, 10);
+    let n = 0;
+    for (const e of this.adEvents.values()) {
+      if (
+        e.userId === userId &&
+        e.verificationStatus === 'VERIFIED' &&
+        (e.placement ?? 'bonus') === placement &&
+        e.createdAt.startsWith(today)
+      ) n++;
+    }
+    return n;
+  }
+
+  public adDailyLimit(placement: AdPlacement): number {
+    return placement === 'bonus' ? this.economy.dailyAdWatchLimit : AD_PLACEMENT_CONFIG.dailyLimit[placement];
+  }
+
   public async withLock<T>(key: string, fn: () => Promise<T> | T): Promise<T> {
     const prev = this.locks.get(key) ?? Promise.resolve();
     let release!: () => void;

@@ -1,4 +1,5 @@
 import React from 'react';
+import { PlayCircle } from 'lucide-react';
 import { EggArt } from './EggArt';
 import { GiftCoinIcon } from './CreatureArt';
 import { PetAvatar } from './PetAvatar';
@@ -10,7 +11,10 @@ export const ExpeditionResult: React.FC<{
   result: { expedition: any; pet: any } | null;
   onClose: () => void;
   t: (k: string) => string;
-}> = ({ result, onClose, t }) => {
+  /** Set when an ad can still double this result's SPARK. */
+  onDouble?: () => void;
+  doubleBusy?: boolean;
+}> = ({ result, onClose, t, onDouble, doubleBusy }) => {
   const r = result?.expedition?.result;
   const pet = result?.pet;
   return (
@@ -36,7 +40,8 @@ export const ExpeditionResult: React.FC<{
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div className="card flex items-center justify-center gap-2 py-3 num text-lg text-gold-light">
-              <SparkIcon size={22} />+{fmt(r.spark)}
+              <SparkIcon size={22} />+{fmt(r.sparkDoubled ? r.spark * 2 : r.spark)}
+              {r.sparkDoubled && <span className="chip bg-gold/20 px-1.5 py-0.5 text-[11px] text-gold-light">2x</span>}
             </div>
             <div className="card flex items-center justify-center gap-2 py-3 num text-lg text-white">
               <DnaIcon size={22} />+{r.dna}
@@ -62,7 +67,23 @@ export const ExpeditionResult: React.FC<{
               {t('level_up')} · {t('lvl')} {pet.level}
             </div>
           )}
-          <button type="button" className="btn btn-gold w-full py-3.5 text-base" onClick={onClose}>
+          {onDouble && r.spark > 0 && !r.sparkDoubled && (
+            <button
+              type="button"
+              disabled={doubleBusy}
+              className="btn btn-gold w-full py-3.5 text-base"
+              onClick={onDouble}
+            >
+              <PlayCircle className="h-5 w-5" aria-hidden="true" />
+              {doubleBusy ? t('ad_loading') : t('ad_double_spark').replace('{n}', fmt(r.spark))}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={doubleBusy}
+            className={`btn w-full py-3.5 text-base ${onDouble && !r.sparkDoubled ? 'border border-white/10 bg-white/[0.07] text-white' : 'btn-gold'}`}
+            onClick={onClose}
+          >
             {t('great')}
           </button>
         </div>

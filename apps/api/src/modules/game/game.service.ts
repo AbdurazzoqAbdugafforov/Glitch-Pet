@@ -5,6 +5,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AD_PLACEMENTS,
+  AD_PLACEMENT_CONFIG,
+  AdPlacement,
   BOOST_CONFIG,
   BoostKey,
   CurrencyCode,
@@ -31,6 +34,7 @@ import {
   xpRequiredForLevel,
 } from '@glitch-pet/shared';
 import crypto from 'node:crypto';
+import { monetagZoneId } from '../../common/ads';
 import { createSeededRng } from '../../common/crypto';
 import { LedgerService } from '../../common/ledger.service';
 import {
@@ -200,13 +204,16 @@ export class GameService {
       (n) => n.userId === userId && !n.isRead,
     ).length;
 
-    const todayPrefix = new Date(nowMs).toISOString().slice(0, 10);
-    const dailyAdsUsed = Array.from(this.store.adEvents.values()).filter(
-      (e) =>
-        e.userId === userId &&
-        e.verificationStatus === 'VERIFIED' &&
-        e.createdAt.startsWith(todayPrefix),
-    ).length;
+    const dailyAdsUsed = this.store.countVerifiedAdsToday(userId, 'bonus', nowMs);
+    const adsAvailable = process.env.SANDBOX_MODE === 'true' || monetagZoneId() !== null;
+    const adsLeft = Object.fromEntries(
+      AD_PLACEMENTS.map((p) => [
+        p,
+        adsAvailable
+          ? Math.max(0, this.store.adDailyLimit(p) - this.store.countVerifiedAdsToday(userId, p, nowMs))
+          : 0,
+      ]),
+    ) as Record<AdPlacement, number>;
 
     return {
       user,
@@ -253,6 +260,11 @@ export class GameService {
         adRewardSpark: eco.adRewardSpark,
         adRewardGiftCoins: eco.adRewardGiftCoins,
         battleEnergyCost: BATTLE_ENERGY_COST,
+      },
+      ads: {
+        left: adsLeft,
+        energyGain: AD_PLACEMENT_CONFIG.energyGain,
+        speedupSec: AD_PLACEMENT_CONFIG.speedupSec,
       },
       expeditionLocations: EXPEDITION_LOCATIONS,
       leagues: LEAGUES,
@@ -574,6 +586,113 @@ export class GameService {
         boosts: this.getBoostsPayload(userId, nowMs),
         pet: this.petView(pet, nowMs),
       };
+    });
+  }
+
+  // ==========================================================================
+  // REWARDED AD EFFECTS
+  // ==========================================================================
+
+  /** Refuses an ad whose effect would do nothing, before the player watches it. */
+  public assertAdPlacementUsable(
+    userId: string,
+    placement: AdPlacement,
+    targetId?: string,
+    nowMs = Date.now(),
+  ): void {
+    if (placement === 'bonus') return;
+    const user = this.requireUser(userId);
+    const boosts = this.store.ensureUserBoosts(user, nowMs);
+
+    if (placement === 'booster_turbo') {
+      if (boosts.dailyTurboUsed < BOOST_CONFIG.dailyTurboLimit) throw new ConflictException('FREE_BOOSTER_AVAILABLE');
+      if (boosts.turboUntilMs > nowMs) throw new ConflictException('TURBO_ALREADY_ACTIVE');
+      return;
+    }
+    if (placement === 'energy' || placement === 'booster_full_energy') {
+      const pet = this.requirePet(userId, targetId ?? '');
+      if (placement === 'booster_full_energy' && boosts.dailyFullEnergyUsed < BOOST_CONFIG.dailyFullEnergyLimit) {
+        throw new ConflictException('FREE_BOOSTER_AVAILABLE');
+      }
+      if (this.isAway(pet, nowMs)) throw new ConflictException('PET_ON_EXPEDITION');
+      if (this.syncPet(pet, nowMs).energy >= getMaxEnergyForLevel(boosts.energyLimitLevel)) {
+        throw new ConflictException('ENERGY_ALREADY_FULL');
+      }
+      return;
+    }
+
+    const exp = this.store.expeditions.get(targetId ?? '');
+    if (!exp || exp.userId !== userId) throw new NotFoundException('EXPEDITION_NOT_FOUND');
+    if (placement === 'expedition_speedup') {
+      if (exp.status !== 'ACTIVE' || exp.endsAtMs <= nowMs) throw new ConflictException('EXPEDITION_ALREADY_FINISHED');
+      return;
+    }
+    // expedition_double
+    if (exp.status !== 'CLAIMED' || !exp.result || exp.result.spark <= 0) {
+      throw new ConflictException('EXPEDITION_NOT_FINISHED');
+    }
+    if (exp.result.sparkDoubled) throw new ConflictException('REWARD_ALREADY_DOUBLED');
+    if (nowMs - (exp.claimedAtMs ?? 0) > AD_PLACEMENT_CONFIG.doubleWindowSec * 1000) {
+      throw new ConflictException('DOUBLE_WINDOW_EXPIRED');
+    }
+  }
+
+  /**
+   * Applies a paid ad view. The state may have moved on since the ad was opened (Monetag's
+   * postback can be late), so this never throws for that: an effect that no longer fits is
+   * skipped or capped. Returns the SPARK credited.
+   */
+  public async applyAdPlacement(
+    userId: string,
+    placement: Exclude<AdPlacement, 'bonus'>,
+    targetId: string | undefined,
+    nowMs = Date.now(),
+  ): Promise<number> {
+    return this.store.withLock(`game:pet:${userId}`, async () => {
+      const user = this.requireUser(userId);
+      const boosts = this.store.ensureUserBoosts(user, nowMs);
+
+      switch (placement) {
+        case 'booster_turbo':
+          boosts.turboUntilMs = Math.max(boosts.turboUntilMs, nowMs) + BOOST_CONFIG.turboDurationSec * 1000;
+          return 0;
+        case 'energy':
+        case 'booster_full_energy': {
+          const pet = this.store.pets.get(targetId ?? '');
+          if (!pet || pet.userId !== userId) return 0;
+          this.syncPet(pet, nowMs);
+          const max = getMaxEnergyForLevel(boosts.energyLimitLevel);
+          pet.energy =
+            placement === 'booster_full_energy' ? max : Math.min(max, pet.energy + AD_PLACEMENT_CONFIG.energyGain);
+          return 0;
+        }
+        case 'expedition_speedup': {
+          const exp = this.store.expeditions.get(targetId ?? '');
+          if (!exp || exp.userId !== userId || exp.status !== 'ACTIVE' || exp.endsAtMs <= nowMs) return 0;
+          const pet = this.store.pets.get(exp.petId);
+          if (pet) this.syncPet(pet, nowMs);
+          exp.endsAtMs = Math.max(nowMs, exp.endsAtMs - AD_PLACEMENT_CONFIG.speedupSec * 1000);
+          if (pet) pet.awayUntilMs = exp.endsAtMs;
+          return 0;
+        }
+        case 'expedition_double': {
+          const exp = this.store.expeditions.get(targetId ?? '');
+          if (!exp || exp.userId !== userId || !exp.result || exp.result.sparkDoubled) return 0;
+          const spark = exp.result.spark;
+          await this.ledger.credit({
+            idempotencyKey: `ad_expedition_double:${exp.id}`,
+            userId,
+            currency: CurrencyCode.SPARK,
+            type: 'AD_REWARD',
+            amount: spark,
+            source: 'ad:expedition_double',
+            destination: `wallet:${userId}:SPARK`,
+            referenceId: exp.id,
+          });
+          exp.result.sparkDoubled = true;
+          return spark;
+        }
+      }
     });
   }
 

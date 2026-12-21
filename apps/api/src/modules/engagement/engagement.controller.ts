@@ -50,20 +50,21 @@ export class EngagementController {
   @UseGuards(PlayerAuthGuard)
   rewardedAd(
     @Req() req: any,
-    @Body() body: { providerId?: string; impressionId: string },
+    @Body() body: { providerId?: string; impressionId: string; placement?: string; targetId?: string },
   ) {
     if (process.env.SANDBOX_MODE !== 'true') throw new ForbiddenException('SERVER_VERIFIED_ADS_ONLY');
     return this.engagement.recordRewardedAdWatch(
       req.player.id,
       body.providerId || 'adsgram_sandbox',
       body.impressionId,
+      body,
     );
   }
 
   @Post('ads/rewarded/start')
   @UseGuards(PlayerAuthGuard)
-  startRewardedAd(@Req() req: any) {
-    return this.engagement.startRewardedAd(req.player.id);
+  startRewardedAd(@Req() req: any, @Body() body?: { placement?: string; targetId?: string }) {
+    return this.engagement.startRewardedAd(req.player.id, body);
   }
 
   @Get('ads/rewarded/:ymid')

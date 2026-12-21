@@ -376,6 +376,39 @@ export const BOOST_CONFIG = {
   turboMultiplier: 3,
 } as const;
 
+// ============================================================================
+// REWARDED AD PLACEMENTS
+// ============================================================================
+
+/**
+ * Where a rewarded ad was opened from. `bonus` is the Tasks video (SPARK + Gift Coins,
+ * limit set by the admin); the others give gameplay help only, never Gift Coins.
+ */
+export const AD_PLACEMENTS = [
+  'bonus',
+  'expedition_double',
+  'expedition_speedup',
+  'energy',
+  'booster_full_energy',
+  'booster_turbo',
+] as const;
+export type AdPlacement = (typeof AD_PLACEMENTS)[number];
+
+export const AD_PLACEMENT_CONFIG = {
+  /** Paid views per player per UTC day, on top of the bonus video's own limit. */
+  dailyLimit: {
+    expedition_double: 3,
+    expedition_speedup: 2,
+    energy: 3,
+    booster_full_energy: 1,
+    booster_turbo: 1,
+  } as Record<Exclude<AdPlacement, 'bonus'>, number>,
+  energyGain: 50,
+  speedupSec: 30 * 60,
+  /** An expedition's SPARK can be doubled this long after it was collected. */
+  doubleWindowSec: 30 * 60,
+} as const;
+
 export function getMaxEnergyForLevel(energyLimitLevel = 1): number {
   return 100 + Math.max(0, energyLimitLevel - 1) * BOOST_CONFIG.energyLimit.perLevel;
 }

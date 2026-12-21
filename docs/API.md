@@ -34,7 +34,7 @@ Base URL: `/v1`
 - `GET /v1/missions` — List active Daily, Weekly, Sponsored, and Special Event missions.
 - `POST /v1/missions/:id/verify` — Server-side verify & claim mission.
 - `POST /v1/webhooks/sponsors/:sponsorId` — HMAC-signed sponsor conversion callback.
-- `POST /v1/ads/rewarded/start` — Open a Monetag rewarded ad show; returns `{ provider, zoneId, ymid }`.
+- `POST /v1/ads/rewarded/start` — Open a Monetag rewarded ad show; returns `{ provider, zoneId, ymid }`. Optional body `{ placement, targetId }`: `bonus` (default, SPARK + Gift Coins), `expedition_double` / `expedition_speedup` (expedition id), `energy` / `booster_full_energy` (pet id), `booster_turbo`. Each placement has its own daily limit; only `bonus` pays Gift Coins.
 - `GET /v1/ads/rewarded/:ymid` — Status of that show (`PENDING` / `VERIFIED` / `REJECTED`).
 - `GET /v1/ads/monetag/postback?secret=…&ymid={ymid}&event_type={event_type}&reward_event_type={reward_event_type}&estimated_price={estimated_price}&telegram_id={telegram_id}` — Monetag server postback; the only way rewards are granted in production.
 - `POST /v1/ads/rewarded` — Sandbox only: reward without a provider.

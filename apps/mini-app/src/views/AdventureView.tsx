@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Clock, Compass, Flame, Lock, Medal, RefreshCw, Shield, Swords, Trophy, Zap } from 'lucide-react';
+import { Clock, Compass, Flame, Lock, Medal, PlayCircle, RefreshCw, Shield, Swords, Trophy, Zap } from 'lucide-react';
 import type { ViewProps } from '../App';
 import { ExpeditionResult } from '../components/ExpeditionResult';
 import { PetAvatar } from '../components/PetAvatar';
@@ -16,6 +16,7 @@ import {
   useNow,
 } from '../components/ui';
 import { apiRequest } from '../lib/api';
+import { useRewardedAd } from '../lib/useRewardedAd';
 import { fmt, formatDuration, moodLabelOf, moodOf, projectNeeds, successChance } from '../lib/game';
 
 export const AdventureView: React.FC<ViewProps> = (props) => {
@@ -40,7 +41,7 @@ export const AdventureView: React.FC<ViewProps> = (props) => {
 // Expeditions
 // ============================================================================
 
-const Expeditions: React.FC<ViewProps> = ({ profile, onRefresh, t, fail }) => {
+const Expeditions: React.FC<ViewProps> = ({ profile, onRefresh, t, notify, fail }) => {
   const now = useNow(1000) + (profile.clockSkewMs ?? 0);
   const [location, setLocation] = useState<any | null>(null);
   const [petId, setPetId] = useState<string | null>(null);
@@ -92,6 +93,29 @@ const Expeditions: React.FC<ViewProps> = ({ profile, onRefresh, t, fail }) => {
     }
   };
 
+  const { adBusy, watch } = useRewardedAd({ t, notify, fail, onRefresh });
+  const adsLeft = profile.ads?.left ?? {};
+  const speedupSec = profile.ads?.speedupSec ?? 1800;
+
+  const speedUp = async (expId: string) => {
+    if (await watch('expedition_speedup', expId)) {
+      notify(t('ad_speedup_done').replace('{time}', formatDuration(speedupSec, t)));
+    }
+  };
+
+  const doubleSpark = async () => {
+    const expId = result?.expedition?.id;
+    if (!expId) return;
+    const got = await watch('expedition_double', expId);
+    if (!got) return;
+    notify(`${t('ad_thanks')} (+${fmt(got.rewardSpark ?? 0)} SPARK)`);
+    setResult((cur: any) =>
+      cur?.expedition?.id === expId
+        ? { ...cur, expedition: { ...cur.expedition, result: { ...cur.expedition.result, sparkDoubled: true } } }
+        : cur,
+    );
+  };
+
   const chosen = pets.find((p) => p.id === petId);
   const chosenNeeds = chosen ? projectNeeds(chosen, now) : null;
   const chosenMood = chosenNeeds ? moodOf(chosenNeeds) : 50;
@@ -120,6 +144,17 @@ const Expeditions: React.FC<ViewProps> = ({ profile, onRefresh, t, fail }) => {
                     <div className="mt-0.5 text-xs font-bold text-gold-light">{t('exp_ready')}</div>
                   )}
                 </div>
+                {left > 0 && (adsLeft.expedition_speedup ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    disabled={adBusy}
+                    onClick={() => speedUp(exp.id)}
+                    aria-label={t('ad_speedup').replace('{time}', formatDuration(speedupSec, t))}
+                    className="btn shrink-0 border border-gold/40 bg-gold/15 px-3 text-xs text-gold-light"
+                  >
+                    <PlayCircle className="h-4 w-4" aria-hidden="true" />−{formatDuration(speedupSec, t)}
+                  </button>
+                )}
                 {left === 0 && (
                   <button type="button" disabled={busy} onClick={() => claim(exp.id)} className="btn btn-gold px-3.5 text-sm">
                     {t('collect')}
@@ -257,7 +292,13 @@ const Expeditions: React.FC<ViewProps> = ({ profile, onRefresh, t, fail }) => {
         )}
       </Sheet>
 
-      <ExpeditionResult result={result} onClose={() => setResult(null)} t={t} />
+      <ExpeditionResult
+        result={result}
+        onClose={() => setResult(null)}
+        t={t}
+        onDouble={(adsLeft.expedition_double ?? 0) > 0 ? doubleSpark : undefined}
+        doubleBusy={adBusy}
+      />
     </>
   );
 };
