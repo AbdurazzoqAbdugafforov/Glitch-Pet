@@ -142,6 +142,7 @@ export type AdminPermissionCode =
   | 'dashboard:read'
   | 'users:read'
   | 'users:moderate'
+  | 'users:delete'
   | 'economy:read'
   | 'economy:write'
   | 'ledger:read'
@@ -166,7 +167,7 @@ export type AdminPermissionCode =
 
 export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermissionCode[]> = {
   [AdminRoleCode.SUPER_ADMIN]: [
-    'dashboard:read', 'users:read', 'users:moderate',
+    'dashboard:read', 'users:read', 'users:moderate', 'users:delete',
     'economy:read', 'economy:write', 'ledger:read', 'ledger:adjust',
     'missions:read', 'missions:write', 'sponsors:read', 'sponsors:write',
     'gifts:read', 'gifts:write', 'gifts:fulfill',
@@ -175,7 +176,7 @@ export const ROLE_PERMISSIONS: Record<AdminRoleCode, AdminPermissionCode[]> = {
     'roles:read', 'roles:write', 'audit:read', 'settings:read', 'settings:write',
   ],
   [AdminRoleCode.ADMIN]: [
-    'dashboard:read', 'users:read', 'users:moderate',
+    'dashboard:read', 'users:read', 'users:moderate', 'users:delete',
     'economy:read', 'economy:write', 'ledger:read',
     'missions:read', 'missions:write', 'sponsors:read', 'sponsors:write',
     'gifts:read', 'gifts:write', 'gifts:fulfill',
@@ -635,6 +636,108 @@ export const RedeemGiftRequestSchema = z.object({
 
 export const RenamePetRequestSchema = z.object({
   nickname: z.string().trim().min(2).max(24),
+});
+
+/**
+ * What an automatic mission can count. `resets` says when the counter starts over: a mission may
+ * not repeat faster than its counter resets, or players could claim it again without playing.
+ */
+export const MISSION_METRICS = {
+  dailyTaps: { resets: 'day' },
+  dailyUpgrades: { resets: 'day' },
+  dailyBattles: { resets: 'day' },
+  dailyCare: { resets: 'day' },
+  dailyExpeditions: { resets: 'day' },
+  dailyEggsHatched: { resets: 'day' },
+  weeklyWins: { resets: 'week' },
+  weeklyExpeditions: { resets: 'week' },
+  minStreak: { resets: 'day' },
+  minReferrals: { resets: 'never' },
+  minEvolutionStage: { resets: 'never' },
+} as const;
+export type MissionMetric = keyof typeof MISSION_METRICS;
+
+const LocalizedTextSchema = (max: number) =>
+  z.object({
+    uz: z.string().trim().max(max).optional(),
+    ru: z.string().trim().max(max).optional(),
+    en: z.string().trim().max(max).optional(),
+  });
+const HttpsUrlSchema = z.string().trim().max(500).url().regex(/^https:\/\//, 'URL must start with https://');
+
+/** Admin mission form (create and full edit). */
+export const AdminMissionSchema = z
+  .object({
+    type: z.nativeEnum(MissionType),
+    title: LocalizedTextSchema(80),
+    description: LocalizedTextSchema(200),
+    rewardCurrency: z.nativeEnum(CurrencyCode),
+    rewardAmount: z.number().int().min(1).max(1_000_000),
+    bonusDna: z.number().int().min(0).max(100_000).default(0),
+    verificationMethod: z.nativeEnum(MissionVerificationMethod),
+    metric: z.enum(Object.keys(MISSION_METRICS) as [MissionMetric, ...MissionMetric[]]).optional(),
+    target: z.number().int().min(1).max(1_000_000).optional(),
+    chatId: z.string().trim().regex(/^(@[A-Za-z0-9_]{4,64}|-\d{5,20})$/).optional(),
+    url: HttpsUrlSchema.optional(),
+    sponsorId: z.string().max(80).optional(),
+    globalMaxCompletions: z.number().int().min(1).max(10_000_000).nullish(),
+  })
+  .superRefine((m, ctx) => {
+    const need = (path: string, message: string) =>
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+    switch (m.verificationMethod) {
+      case MissionVerificationMethod.AUTOMATIC_GAME_STATE: {
+        if (!m.metric) return need('metric', 'METRIC_REQUIRED');
+        if (!m.target) return need('target', 'TARGET_REQUIRED');
+        const resets = MISSION_METRICS[m.metric].resets;
+        if (m.type === MissionType.DAILY && resets !== 'day') need('metric', 'METRIC_DOES_NOT_FIT_DAILY');
+        if (m.type === MissionType.WEEKLY && resets === 'never') need('metric', 'METRIC_DOES_NOT_FIT_WEEKLY');
+        break;
+      }
+      case MissionVerificationMethod.TELEGRAM_CHANNEL_MEMBER:
+        if (!m.chatId) need('chatId', 'CHANNEL_REQUIRED');
+        break;
+      case MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION:
+        if (!m.sponsorId) need('sponsorId', 'SPONSOR_REQUIRED');
+        break;
+      case MissionVerificationMethod.MANUAL_REVIEW:
+        if (!m.url) need('url', 'URL_REQUIRED');
+        break;
+    }
+  });
+
+/** Admin gift form. Create needs the whole object; edit takes any part of it. */
+export const AdminGiftSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  description: z.string().trim().max(400),
+  category: z.nativeEnum(GiftCategory),
+  imageKey: z.string().trim().min(1).max(60),
+  giftCoinPrice: z.number().int().min(1).max(10_000_000),
+  starsCommission: z.number().int().min(1).max(100_000),
+  procurementCostStars: z.number().int().min(0).max(1_000_000),
+  fulfillmentMode: z.nativeEnum(GiftFulfillmentMode),
+  telegramGiftId: z.string().trim().max(100).nullable(),
+  /** Gifts left to hand out; null = unlimited. */
+  remainingStock: z.number().int().min(0).max(1_000_000).nullable(),
+  isEnabled: z.boolean(),
+  requirements: z.object({
+    minQualifiedReferrals: z.number().int().min(0).max(10_000),
+    minReferralActiveDays: z.number().int().min(0).max(365).optional(),
+    minPetLevel: z.number().int().min(0).max(1000),
+    minEvolutionStage: z.number().int().min(0).max(10),
+    minBattlesWon: z.number().int().min(0).max(100_000),
+    minLoginStreak: z.number().int().min(0).max(1000),
+  }),
+});
+
+export const AdminSponsorSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  websiteUrl: HttpsUrlSchema,
+  contactEmail: z.string().trim().max(120).default(''),
+  budgetUsd: z.number().min(0).max(100_000_000).default(0),
+  /** Money the sponsor has really paid so far, entered by the admin. */
+  paidUsd: z.number().min(0).max(100_000_000).default(0),
+  isActive: z.boolean().default(true),
 });
 
 export const AdminBalanceAdjustSchema = z.object({

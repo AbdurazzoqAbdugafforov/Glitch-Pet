@@ -15,7 +15,7 @@ import {
   signTelegramInitData,
   validateTelegramInitData,
 } from './common/crypto';
-import { DEMO_SPONSOR_SECRET, StoreService, disableWeakSponsorSecrets } from './common/store.service';
+import { StoreService, disableWeakSponsorSecrets } from './common/store.service';
 import { LedgerService } from './common/ledger.service';
 import { AuthService } from './modules/auth/auth.service';
 import { GameService } from './modules/game/game.service';
@@ -51,6 +51,22 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
     engagement = new EngagementService(store, ledger, game, adapter);
     admin = new AdminService(store, ledger, gifts, adapter);
   });
+
+  /** A partner with one webhook mission, set up the way an admin does it. */
+  const addTestSponsor = () => {
+    const by = store.adminUsers.get('adm_super')!;
+    const { sponsor } = admin.createSponsor(by, { name: 'Test Partner', websiteUrl: 'https://partner.test' });
+    const mission = admin.createMission(by, {
+      type: 'SPONSORED',
+      title: { en: 'Partner quest' },
+      description: {},
+      rewardCurrency: 'GIFT_CREDITS',
+      rewardAmount: 25,
+      verificationMethod: 'SIGNED_WEBHOOK_CONVERSION',
+      sponsorId: sponsor.id,
+    });
+    return { sponsor: store.sponsors.get(sponsor.id)!, missionId: mission.id };
+  };
 
   it('1. User cannot spend more SPARK than available (and negative balance is impossible)', async () => {
     const { user } = await auth.authenticateSandbox({ telegramId: '1001', username: 'alice' });
@@ -294,9 +310,9 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
 
   it('9. Duplicate mission conversion cannot pay twice & forged webhook signature is rejected', async () => {
     const { user } = await auth.authenticateSandbox({ telegramId: '1009', username: 'frank' });
-    const sponsor = store.sponsors.get('spon_ton_arcade')!;
+    const { sponsor, missionId } = addTestSponsor();
     const payloadObj = {
-      missionId: 'mis_sponsor_offerwall',
+      missionId,
       userId: user.id,
       conversionId: 'conv_unique_999',
     };
@@ -980,7 +996,7 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
 
   it('S1. Sponsor webhook pays only that sponsor\'s own active webhook mission, for a real player, within caps', async () => {
     const { user } = await auth.authenticateSandbox({ telegramId: '7101', username: 'sec_sponsor' });
-    const sponsor = store.sponsors.get('spon_ton_arcade')!;
+    const { sponsor, missionId } = addTestSponsor();
     const sign = (o: Record<string, string>) => {
       const raw = JSON.stringify(o);
       return { raw, sig: crypto.createHmac('sha256', sponsor.webhookSecret).update(raw).digest('hex') };
@@ -993,28 +1009,28 @@ describe('GLITCH PET — Critical Security, Economy & Concurrency Suite', () => 
     const other = Array.from(store.missions.values()).find((m) => m.verificationMethod !== 'SIGNED_WEBHOOK_CONVERSION')!;
     await expect(call({ missionId: other.id, userId: user.id, conversionId: 'c_other' })).rejects.toThrow(/MISSION_NOT_FOUND/);
     // Unknown player is refused
-    await expect(call({ missionId: 'mis_sponsor_offerwall', userId: 'usr_ghost', conversionId: 'c_ghost' })).rejects.toThrow(/USER_NOT_FOUND/);
+    await expect(call({ missionId, userId: 'usr_ghost', conversionId: 'c_ghost' })).rejects.toThrow(/USER_NOT_FOUND/);
     // New conversion ids cannot pay the same player twice (maxCompletionsPerUser = 1)
-    const first = await call({ missionId: 'mis_sponsor_offerwall', userId: user.id, conversionId: 'c_a' });
+    const first = await call({ missionId, userId: user.id, conversionId: 'c_a' });
     expect(first.idempotentReplay).toBe(false);
-    await expect(call({ missionId: 'mis_sponsor_offerwall', userId: user.id, conversionId: 'c_b' })).rejects.toThrow(/MISSION_ALREADY_COMPLETED/);
+    await expect(call({ missionId, userId: user.id, conversionId: 'c_b' })).rejects.toThrow(/MISSION_ALREADY_COMPLETED/);
   });
 
-  it('S2. Production never trusts the public demo sponsor secret', async () => {
+  it('S2. Production switches off a sponsor with a weak webhook secret', async () => {
     const prev = { env: process.env.NODE_ENV, sb: process.env.SANDBOX_MODE };
     try {
       process.env.NODE_ENV = 'production';
       process.env.SANDBOX_MODE = 'false';
       const fresh = new StoreService();
-      const sp = fresh.sponsors.get('spon_ton_arcade')!;
-      expect(sp.isActive).toBe(false);
-      expect(sp.webhookSecret).not.toBe(DEMO_SPONSOR_SECRET);
-      // Loaded-from-database case
-      sp.webhookSecret = DEMO_SPONSOR_SECRET;
-      sp.isActive = true;
+      expect(fresh.sponsors.size).toBe(0);
+      const sp = {
+        id: 'spon_weak', name: 'Weak', websiteUrl: 'https://weak.test', contactEmail: '',
+        webhookSecret: 'short_secret', budgetUsd: 0, spentUsd: 0, isActive: true, createdAt: new Date().toISOString(),
+      };
+      fresh.sponsors.set(sp.id, sp);
       expect(disableWeakSponsorSecrets(fresh.sponsors)).toBe(1);
       expect(sp.isActive).toBe(false);
-      expect(sp.webhookSecret).not.toBe(DEMO_SPONSOR_SECRET);
+      expect(sp.webhookSecret.length).toBeGreaterThanOrEqual(32);
     } finally {
       process.env.NODE_ENV = prev.env;
       process.env.SANDBOX_MODE = prev.sb;

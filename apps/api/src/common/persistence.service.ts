@@ -85,6 +85,7 @@ const COLLECTIONS: CollectionSpec[] = [
   { name: 'fraudEvents', kind: 'map', onLoad: 'replace' },
   { name: 'economyVersions', kind: 'list-asc', onLoad: 'replace' },
   { name: 'usedInitDataHashes', kind: 'map', onLoad: 'replace' },
+  { name: 'deletedCatalogIds', kind: 'set', onLoad: 'replace' },
 ];
 
 const FLUSH_INTERVAL_MS = Number(process.env.STORE_FLUSH_INTERVAL_MS || 2000);
@@ -267,9 +268,11 @@ export class PersistenceService implements OnModuleInit, OnApplicationShutdown {
       );
     }
 
+    this.store.applyCatalogDeletions();
+
     const disabledSponsors = disableWeakSponsorSecrets(this.store.sponsors);
     if (disabledSponsors > 0) {
-      this.logger.warn(`Disabled ${disabledSponsors} sponsor(s) using a public or weak webhook secret.`);
+      this.logger.warn(`Disabled ${disabledSponsors} sponsor(s) using a weak webhook secret.`);
     }
 
     this.logger.log(`Loaded ${rows.length} records from Postgres.`);

@@ -10,6 +10,7 @@ import {
   GiftFulfillmentMode,
   RedeemGiftRequestSchema,
   RedemptionStatus,
+  UserStatus,
   canTransitionRedemption,
 } from '@glitch-pet/shared';
 import { LedgerService } from '../../common/ledger.service';
@@ -221,6 +222,10 @@ export class GiftsService {
     }
     const { giftId, idempotencyKey } = parsed.data;
     const currencyCode = CurrencyCode.GIFT_CREDITS;
+
+    if (this.store.users.get(userId)?.status === UserStatus.RESTRICTED) {
+      throw new ForbiddenException('ACCOUNT_RESTRICTED');
+    }
 
     // Idempotency check BEFORE acquiring locks
     const existingId = this.store.redemptionsByIdempotency.get(idempotencyKey);
@@ -478,7 +483,7 @@ export class GiftsService {
         user.id,
         'GIFT_PROCESSING',
         `${gift.name} Queued for Verified Dispatch`,
-        `Your 25 Stars commission is confirmed and ${order.sparkAmount.toLocaleString()} SPARK is reserved. Ticket ${order.supportTicketId}.`,
+        `Your 25 Stars commission is confirmed and ${this.priceLabel(order)} are reserved. Ticket ${order.supportTicketId}.`,
       );
       this.store.createAuditLog({
         actorType: 'system',
@@ -527,11 +532,84 @@ export class GiftsService {
       return order;
     }
 
-    // DELIVERY FAILED — Protect the user!
-    // 1. Release reserved coins back to user's available wallet
-    // 2. Release reserved stock
-    // 3. Initiate Telegram Stars refund & create support ticket
-    order.failureReason = `${result.errorCode}: ${result.errorMessage}`;
+    return this.failAndRefund(order, `${result.errorCode}: ${result.errorMessage}`);
+  }
+
+  private priceLabel(order: GiftRedemptionRecord): string {
+    const amount = (order.paymentAmount ?? order.sparkAmount).toLocaleString();
+    return order.paymentCurrency === CurrencyCode.GIFT_CREDITS ? `${amount} Gift Coins` : `${amount} SPARK`;
+  }
+
+  /** An operator hands the gift over by hand: takes the reserved coins for good and closes the order. */
+  public async completeManualOrder(orderId: string, deliveryRef: string): Promise<GiftRedemptionRecord> {
+    return this.store.withLock(`redeem:order:${orderId}`, async () => {
+      const order = this.store.redemptions.get(orderId);
+      if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+      if (order.status !== RedemptionStatus.PROCESSING) {
+        throw new ConflictException('ORDER_NOT_IN_PROCESSING_STATE');
+      }
+      await this.ledger.captureReserved({
+        idempotencyKey: `gift_manual_capture:${order.id}`,
+        userId: order.userId,
+        currency: order.paymentCurrency ?? CurrencyCode.SPARK,
+        type: 'GIFT_CAPTURE',
+        amount: order.paymentAmount ?? order.sparkAmount,
+        source: `escrow:gift:${order.id}`,
+        destination: 'system:treasury:gifts',
+        referenceId: order.id,
+      });
+      const gift = this.store.gifts.get(order.giftId);
+      if (gift && gift.reservedStock > 0) gift.reservedStock -= 1;
+      order.telegramDeliveryRef = deliveryRef || `MANUAL_${Date.now()}`;
+      this.transition(order, RedemptionStatus.DELIVERED);
+      this.store.pushNotification(
+        order.userId,
+        'GIFT_DELIVERED',
+        `Gift Delivered: ${order.giftName}`,
+        `Manually verified and dispatched (Ref: ${order.telegramDeliveryRef}).`,
+      );
+      return order;
+    });
+  }
+
+  /** An operator refuses a queued order, or retries a Stars refund that did not go through. */
+  public async rejectOrder(orderId: string, reason: string): Promise<GiftRedemptionRecord> {
+    return this.store.withLock(`redeem:order:${orderId}`, async () => {
+      const order = this.store.redemptions.get(orderId);
+      if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+      if (order.status === RedemptionStatus.REFUND_PENDING) {
+        await this.refundStars(order);
+        return order;
+      }
+      if (order.status !== RedemptionStatus.PROCESSING) {
+        throw new ConflictException('ORDER_NOT_IN_PROCESSING_STATE');
+      }
+      return this.failAndRefund(order, reason);
+    });
+  }
+
+  /** Gives the Stars back; the order stays REFUND_PENDING when Telegram refuses. */
+  private async refundStars(order: GiftRedemptionRecord) {
+    const user = this.store.users.get(order.userId);
+    if (!user || !order.telegramPaymentChargeId) return;
+    const refund = await this.telegramAdapter.refundStarPayment(user.telegramId, order.telegramPaymentChargeId);
+    if (!refund.ok) return;
+    this.transition(order, RedemptionStatus.REFUNDED);
+    const payment = Array.from(this.store.starPayments.values()).find((p) => p.redemptionId === order.id);
+    if (payment) {
+      payment.status = 'REFUNDED';
+      payment.refundedAt = new Date().toISOString();
+    }
+  }
+
+  /**
+   * The gift will not be delivered: release the reserved coins and stock, then refund the Stars.
+   */
+  private async failAndRefund(order: GiftRedemptionRecord, reason: string): Promise<GiftRedemptionRecord> {
+    const orderCurrency = order.paymentCurrency ?? CurrencyCode.SPARK;
+    const orderAmount = order.paymentAmount ?? order.sparkAmount;
+    const gift = this.store.gifts.get(order.giftId);
+    order.failureReason = reason;
     order.supportTicketId = this.store.newId('tkt');
     this.transition(order, RedemptionStatus.FAILED);
 
@@ -547,35 +625,19 @@ export class GiftsService {
       metadata: { reason: order.failureReason },
     });
 
-    if (gift.remainingStock !== null) {
+    if (gift && gift.remainingStock !== null) {
       gift.remainingStock += 1;
       gift.reservedStock = Math.max(0, gift.reservedStock - 1);
     }
 
     this.transition(order, RedemptionStatus.REFUND_PENDING);
-
-    if (order.telegramPaymentChargeId) {
-      const refund = await this.telegramAdapter.refundStarPayment(
-        user.telegramId,
-        order.telegramPaymentChargeId,
-      );
-      if (refund.ok) {
-        this.transition(order, RedemptionStatus.REFUNDED);
-        const payment = Array.from(this.store.starPayments.values()).find(
-          (p) => p.redemptionId === order.id,
-        );
-        if (payment) {
-          payment.status = 'REFUNDED';
-          payment.refundedAt = new Date().toISOString();
-        }
-      }
-    }
+    await this.refundStars(order);
 
     this.store.pushNotification(
-      user.id,
+      order.userId,
       'GIFT_REFUNDED',
       `Gift Delivery Failed — Funds Protected`,
-      `Your ${order.sparkAmount.toLocaleString()} SPARK has been returned and Stars refund initiated. Ticket: ${order.supportTicketId}.`,
+      `Your ${this.priceLabel(order)} have been returned and Stars refund initiated. Ticket: ${order.supportTicketId}.`,
     );
 
     this.store.createAuditLog({

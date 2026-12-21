@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import {
   EXPEDITION_LOCATIONS,
   HUNGRY_THRESHOLD,
+  UserStatus,
   calculateMood,
   projectPetNeeds,
 } from '@glitch-pet/shared';
@@ -241,7 +242,7 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
       if (exp.status !== 'ACTIVE' || exp.returnNotified || exp.endsAtMs > nowMs) continue;
       exp.returnNotified = true;
       const user = this.store.users.get(exp.userId);
-      if (!user) continue;
+      if (!user || user.status === UserStatus.SUSPENDED) continue;
       const lang = this.langFor(user);
       const place = this.placeName(lang, exp.locationId);
       this.store.pushNotification(user.id, 'EXPEDITION_RETURNED', `${exp.petName} is back!`, `Back from ${place}.`);
@@ -256,7 +257,7 @@ export class BotService implements OnModuleInit, OnModuleDestroy {
     }
 
     for (const user of this.store.users.values()) {
-      if (!user.botNotifications) continue;
+      if (!user.botNotifications || user.status === UserStatus.SUSPENDED) continue;
       if (nowMs - user.lastHungerReminderMs < HUNGER_REMINDER_INTERVAL_MS) continue;
       const hungryPet = Array.from(this.store.pets.values()).find(
         (p) =>

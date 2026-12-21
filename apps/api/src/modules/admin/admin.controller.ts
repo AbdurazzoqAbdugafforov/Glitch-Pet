@@ -1,7 +1,7 @@
 import {
-  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -51,6 +51,12 @@ export class AdminController {
     return this.admin.updateUserStatus(req.admin, id, body.status, body.reason, req.ip);
   }
 
+  @Delete('users/:id')
+  @RequirePermission('users:delete')
+  deleteUser(@Req() req: any, @Param('id') id: string, @Body() body: { reason: string }) {
+    return this.admin.deleteUser(req.admin, id, body?.reason, req.ip);
+  }
+
   @Get('economy')
   @RequirePermission('economy:read')
   getEconomy() {
@@ -84,7 +90,7 @@ export class AdminController {
   @Get('missions')
   @RequirePermission('missions:read')
   listMissions() {
-    return { missions: Array.from(this.store.missions.values()) };
+    return { missions: this.admin.listMissions() };
   }
 
   @Post('missions')
@@ -93,39 +99,52 @@ export class AdminController {
     return this.admin.createMission(req.admin, body, req.ip);
   }
 
+  @Patch('missions/:id')
+  @RequirePermission('missions:write')
+  updateMission(@Req() req: any, @Param('id') id: string, @Body() body: unknown) {
+    return this.admin.updateMission(req.admin, id, body, req.ip);
+  }
+
   @Patch('missions/:id/status')
   @RequirePermission('missions:write')
   toggleMission(@Req() req: any, @Param('id') id: string, @Body() body: { status: 'ACTIVE' | 'PAUSED' | 'ENDED' }) {
-    if (!['ACTIVE', 'PAUSED', 'ENDED'].includes(body?.status)) {
-      throw new BadRequestException('INVALID_MISSION_STATUS');
-    }
-    const m = this.store.missions.get(id);
-    if (m) {
-      m.status = body.status;
-      this.store.createAuditLog({
-        adminUserId: req.admin.id,
-        adminEmail: req.admin.email,
-        actorType: 'admin',
-        action: 'MISSION_STATUS_CHANGED',
-        targetType: 'mission',
-        targetId: id,
-        after: { status: body.status },
-        ipAddress: req.ip,
-      });
-    }
-    return { mission: m };
+    return { mission: this.admin.setMissionStatus(req.admin, id, body?.status, req.ip) };
+  }
+
+  @Delete('missions/:id')
+  @RequirePermission('missions:write')
+  deleteMission(@Req() req: any, @Param('id') id: string) {
+    return this.admin.deleteMission(req.admin, id, req.ip);
   }
 
   @Get('sponsors')
   @RequirePermission('sponsors:read')
   listSponsors() {
-    return { sponsors: Array.from(this.store.sponsors.values()) };
+    return { sponsors: this.admin.listSponsors() };
+  }
+
+  @Post('sponsors')
+  @RequirePermission('sponsors:write')
+  createSponsor(@Req() req: any, @Body() body: unknown) {
+    return this.admin.createSponsor(req.admin, body, req.ip);
+  }
+
+  @Patch('sponsors/:id')
+  @RequirePermission('sponsors:write')
+  updateSponsor(@Req() req: any, @Param('id') id: string, @Body() body: unknown) {
+    return this.admin.updateSponsor(req.admin, id, body, req.ip);
+  }
+
+  @Delete('sponsors/:id')
+  @RequirePermission('sponsors:write')
+  deleteSponsor(@Req() req: any, @Param('id') id: string) {
+    return this.admin.deleteSponsor(req.admin, id, req.ip);
   }
 
   @Get('ads')
   @RequirePermission('analytics:read')
   listAds() {
-    return { adEvents: Array.from(this.store.adEvents.values()).reverse() };
+    return { adEvents: Array.from(this.store.adEvents.values()).slice(-300).reverse() };
   }
 
   @Get('gifts')
@@ -146,13 +165,19 @@ export class AdminController {
     return this.admin.updateGift(req.admin, id, body, req.ip);
   }
 
+  @Delete('gifts/:id')
+  @RequirePermission('gifts:write')
+  deleteGift(@Req() req: any, @Param('id') id: string) {
+    return this.admin.deleteGift(req.admin, id, req.ip);
+  }
+
   @Get('orders')
   @RequirePermission('gifts:read')
   listOrders() {
     return {
-      orders: Array.from(this.store.redemptions.values()).sort((a, b) =>
-        b.createdAt.localeCompare(a.createdAt),
-      ),
+      orders: Array.from(this.store.redemptions.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((o) => ({ ...o, username: this.store.users.get(o.userId)?.username })),
     };
   }
 
@@ -160,6 +185,12 @@ export class AdminController {
   @RequirePermission('gifts:fulfill')
   fulfillOrder(@Req() req: any, @Param('id') id: string, @Body() body: { deliveryRef?: string }) {
     return this.admin.fulfillManualOrder(req.admin, id, body?.deliveryRef || '', req.ip);
+  }
+
+  @Post('orders/:id/reject')
+  @RequirePermission('gifts:fulfill')
+  rejectOrder(@Req() req: any, @Param('id') id: string, @Body() body: { reason: string }) {
+    return this.admin.rejectOrder(req.admin, id, body?.reason, req.ip);
   }
 
   @Get('payments')

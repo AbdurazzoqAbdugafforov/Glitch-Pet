@@ -18,7 +18,6 @@ import {
   Share2,
   Sparkles,
   Swords,
-  Target,
   Trophy,
   TrendingUp,
   Users,
@@ -47,7 +46,6 @@ const MISSION_ICON: Record<string, React.ElementType> = {
   weekly_expeditions: Compass,
   weekly_battles: Swords,
   sponsor_channel: Megaphone,
-  sponsor_offerwall: Target,
   hatch_egg: Egg,
   invite_3: Users,
   invite_5: Users,
@@ -154,6 +152,7 @@ const Missions: React.FC<ViewProps & { missionsQuery: any }> = ({
   profile,
   onRefresh,
   t,
+  locale,
   notify,
   fail,
   goTo,
@@ -289,8 +288,8 @@ const Missions: React.FC<ViewProps & { missionsQuery: any }> = ({
                       })()}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[14px] font-bold leading-tight text-white">{tr(m.titleKey, m.titleFallback)}</div>
-                      <div className="mt-0.5 text-xs font-medium text-ink-soft">{tr(m.descriptionKey, m.descriptionFallback)}</div>
+                      <div className="text-[14px] font-bold leading-tight text-white">{m.titleI18n?.[locale] || tr(m.titleKey, m.titleFallback)}</div>
+                      <div className="mt-0.5 text-xs font-medium text-ink-soft">{m.descriptionI18n?.[locale] || tr(m.descriptionKey, m.descriptionFallback)}</div>
                       <div className="mt-1 flex items-center gap-2.5">
                         <Reward kind={m.rewardCurrency === 'GIFT_CREDITS' ? 'GIFT' : m.rewardCurrency} amount={`+${fmt(m.rewardAmount)}`} />
                         {m.bonusDna > 0 && <Reward kind="DNA" amount={`+${m.bonusDna}`} />}
@@ -459,7 +458,7 @@ const Achievements: React.FC<ViewProps & { achQuery: any }> = ({ onRefresh, t, n
   );
 };
 
-const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, notify, fail, missionsQuery }) => {
+const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, locale, notify, fail, missionsQuery }) => {
   const [busy, setBusy] = useState<string | null>(null);
   const q = useQuery({ queryKey: ['referrals'], queryFn: () => apiRequest<any>('/v1/referrals') });
   const r = q.data;
@@ -556,7 +555,7 @@ const Friends: React.FC<ViewProps & { missionsQuery: any }> = ({ onRefresh, t, n
                     <GiftCoinIcon size={20} />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[14px] font-bold leading-tight text-white">{tr(m.titleKey, m.titleFallback)}</div>
+                    <div className="text-[14px] font-bold leading-tight text-white">{m.titleI18n?.[locale] || tr(m.titleKey, m.titleFallback)}</div>
                     <div className="mt-1 flex items-center gap-2.5">
                       <Reward kind={m.rewardCurrency === 'GIFT_CREDITS' ? 'GIFT' : m.rewardCurrency} amount={`+${fmt(m.rewardAmount)}`} />
                       {m.bonusDna > 0 && <Reward kind="DNA" amount={`+${m.bonusDna}`} />}

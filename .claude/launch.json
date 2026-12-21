@@ -32,6 +32,16 @@
         "--strictPort"
       ],
       "port": 5175
+    },
+    {
+      "name": "admin",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--workspace=@glitch-pet/admin"
+      ],
+      "port": 5174
     }
   ]
 }

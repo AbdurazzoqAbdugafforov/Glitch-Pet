@@ -25,22 +25,31 @@ import { hashPasswordArgon2id } from './crypto';
 // DOMAIN ENTITIES (MIRRORING PRISMA POSTGRESQL SCHEMA)
 // ============================================================================
 
-/** The demo sponsor's webhook secret is published in this repo; never trust it in production. */
-export const DEMO_SPONSOR_SECRET = 'sponsor_secret_ton_arcade_2026';
+/** Invented demo partner that used to be seeded here. It never existed and never paid anything. */
+const RETIRED_SPONSOR_ID = 'spon_ton_arcade';
+const RETIRED_MISSION_ID = 'mis_sponsor_offerwall';
+
+/** Catalog collections whose code-seeded rows would come back on restart after a delete. */
+export type DeletableCatalog = 'missions' | 'gifts' | 'sponsors';
+
+/** The rival pets on the leaderboard are seeded bots, not players. */
+export function isDemoUser(userId: string): boolean {
+  return userId.startsWith('usr_rival_');
+}
 
 function isDemoEnv(): boolean {
   return !(process.env.NODE_ENV === 'production' && process.env.SANDBOX_MODE !== 'true');
 }
 
 /**
- * Production guard for sponsors loaded from the database: one with the public demo secret or a
- * short secret is switched off and given a random secret. Returns how many were disabled.
+ * Production guard for sponsors loaded from the database: one with a short
+ * secret is switched off and given a random secret. Returns how many were disabled.
  */
 export function disableWeakSponsorSecrets(sponsors: Map<string, SponsorRecord>): number {
   if (isDemoEnv()) return 0;
   let n = 0;
   for (const sp of sponsors.values()) {
-    if (sp.webhookSecret === DEMO_SPONSOR_SECRET || (sp.webhookSecret || '').length < 32) {
+    if ((sp.webhookSecret || '').length < 32) {
       sp.webhookSecret = crypto.randomBytes(32).toString('hex');
       if (sp.isActive) n++;
       sp.isActive = false;
@@ -247,6 +256,9 @@ export interface MissionRecord {
   descriptionKey: string;
   titleFallback: string;
   descriptionFallback: string;
+  /** Texts written in the admin panel; they win over the app's built-in translations. */
+  titleI18n?: Partial<Record<LocaleCode, string>>;
+  descriptionI18n?: Partial<Record<LocaleCode, string>>;
   rewardCurrency: CurrencyCode;
   rewardAmount: number;
   bonusDna: number;
@@ -278,6 +290,7 @@ export interface SponsorRecord {
   contactEmail: string;
   webhookSecret: string;
   budgetUsd: number;
+  /** Money the sponsor has really paid us so far, entered by an admin. */
   spentUsd: number;
   isActive: boolean;
   createdAt: string;
@@ -557,6 +570,8 @@ export class StoreService {
   public fraudEvents = new Map<string, FraudEventRecord>();
   public economyVersions: EconomyConfig[] = [];
   public usedInitDataHashes = new Map<string, number>();
+  /** `${catalog}:${id}` of deleted missions/gifts/sponsors, so seeded ones stay deleted. */
+  public deletedCatalogIds = new Set<string>();
 
   constructor() {
     this.seedDefaults();
@@ -605,6 +620,76 @@ export class StoreService {
         this.locks.delete(key);
       }
     }
+  }
+
+  public deleteFromCatalog(catalog: DeletableCatalog, id: string) {
+    this[catalog].delete(id);
+    this.deletedCatalogIds.add(`${catalog}:${id}`);
+  }
+
+  /** After loading the database: drops seeded rows an admin deleted, and the retired demo partner. */
+  public applyCatalogDeletions() {
+    for (const entry of this.deletedCatalogIds) {
+      const [catalog, id] = entry.split(':') as [DeletableCatalog, string];
+      this[catalog]?.delete(id);
+    }
+
+    const retired = this.sponsors.get(RETIRED_SPONSOR_ID);
+    if (!retired && !this.missions.has(RETIRED_MISSION_ID)) return;
+    this.sponsors.delete(RETIRED_SPONSOR_ID);
+    this.missions.delete(RETIRED_MISSION_ID);
+    for (const m of this.missions.values()) {
+      if (m.sponsorCampaignId !== RETIRED_SPONSOR_ID) continue;
+      delete m.sponsorCampaignId;
+      delete m.sponsorName;
+    }
+    // Leaves the answer to "did this partner ever send anything?" in the audit log.
+    this.createAuditLog({
+      actorType: 'system',
+      action: 'DEMO_SPONSOR_REMOVED',
+      targetType: 'sponsor',
+      targetId: RETIRED_SPONSOR_ID,
+      reason: 'Invented demo partner; its $640 was a hard-coded number, not income',
+      before: { spentUsd: retired?.spentUsd },
+      after: {
+        conversionsReceived: this.missionCompletions.filter(
+          (c) => c.verifiedBy === `sponsor:${RETIRED_SPONSOR_ID}`,
+        ).length,
+      },
+    });
+  }
+
+  /**
+   * Removes a player and their game data. Money history (ledger, orders, Stars payments, paid ad
+   * views) and the audit log stay.
+   */
+  public purgeUser(userId: string) {
+    const user = this.users.get(userId);
+    if (!user) return;
+    this.users.delete(userId);
+    this.usersByTelegramId.delete(user.telegramId);
+    this.usersByReferralCode.delete(user.referralCode);
+    this.pendingBotReferrals.delete(user.telegramId);
+
+    const dropFrom = (map: Map<string, any>, owned: (r: any) => boolean) => {
+      for (const [key, r] of map) if (owned(r)) map.delete(key);
+    };
+    const isOwn = (r: { userId: string }) => r.userId === userId;
+    dropFrom(this.wallets, isOwn);
+    dropFrom(this.pets, isOwn);
+    dropFrom(this.expeditions, isOwn);
+    dropFrom(this.userEggs, isOwn);
+    dropFrom(this.fraudEvents, isOwn);
+    dropFrom(this.adEvents, (r) => isOwn(r) && r.verificationStatus !== 'VERIFIED');
+    dropFrom(this.referrals, (r) => r.referrerId === userId);
+    // The friend who invited them keeps the credit, without the name.
+    for (const r of this.referrals.values()) if (r.refereeId === userId) r.refereeName = '—';
+
+    for (const c of this.missionCompletions) if (isOwn(c)) this.missionConversionIds.delete(c.conversionId);
+    this.missionCompletions = this.missionCompletions.filter((r) => !isOwn(r));
+    this.battles = this.battles.filter((r) => !isOwn(r));
+    this.notifications = this.notifications.filter((r) => !isOwn(r));
+    for (const k of this.claimedAchievements) if (k.startsWith(`${userId}:`)) this.claimedAchievements.delete(k);
   }
 
   public newId(prefix: string): string {
@@ -1010,22 +1095,6 @@ export class StoreService {
     ];
     for (const g of gifts) this.gifts.set(g.id, g);
 
-    // Seed Sponsors
-    const sponsor: SponsorRecord = {
-      id: 'spon_ton_arcade',
-      name: 'TON Arcade Labs',
-      websiteUrl: 'https://tonarcade.example',
-      contactEmail: 'partners@tonarcade.example',
-      // Demo secret is public (it is in this repo): outside sandbox the sponsor gets a random,
-      // unknown secret and starts inactive, so nobody can sign conversions for it.
-      webhookSecret: isDemoEnv() ? DEMO_SPONSOR_SECRET : crypto.randomBytes(32).toString('hex'),
-      budgetUsd: 5000,
-      spentUsd: 640,
-      isActive: isDemoEnv(),
-      createdAt: new Date().toISOString(),
-    };
-    this.sponsors.set(sponsor.id, sponsor);
-
     // Seed Missions
     const missions: MissionRecord[] = [
       {
@@ -1181,28 +1250,6 @@ export class StoreService {
         maxCompletionsPerUser: 1,
         globalMaxCompletions: 5000,
         currentCompletions: 318,
-        sponsorName: sponsor.name,
-        sponsorCampaignId: sponsor.id,
-      },
-      {
-        id: 'mis_sponsor_offerwall',
-        code: 'sponsor_webhook_quest',
-        type: MissionType.SPONSORED,
-        status: 'ACTIVE',
-        titleKey: 'missions.sponsor_offerwall.title',
-        descriptionKey: 'missions.sponsor_offerwall.desc',
-        titleFallback: 'TON Arcade Partner Quest',
-        descriptionFallback: 'Complete the partner quest in TON Arcade to receive an automatic Gift Coin bonus.',
-        rewardCurrency: CurrencyCode.GIFT_CREDITS,
-        rewardAmount: 25,
-        bonusDna: 25,
-        verificationMethod: MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION,
-        verificationConfig: { sponsorId: sponsor.id, url: sponsor.websiteUrl },
-        maxCompletionsPerUser: 1,
-        globalMaxCompletions: 1000,
-        currentCompletions: 64,
-        sponsorName: sponsor.name,
-        sponsorCampaignId: sponsor.id,
       },
       {
         id: 'mis_daily_hatch_egg',

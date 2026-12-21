@@ -51,11 +51,14 @@ Base URL: `/v1`
 - `POST /v1/telegram/webhook` — Official Telegram Bot webhook: payments (`pre_checkout_query`, `successful_payment`) and bot commands (`/start [ref_CODE]`, `/pet`, `/help`, `/stop`, `/notify`).
 
 ## Admin Console (`Bearer <adminToken>`, RBAC-enforced)
-- `GET /v1/admin/overview`, `GET /v1/admin/users`, `PATCH /v1/admin/users/:id/status`
+- `GET /v1/admin/overview`, `GET /v1/admin/users?q=`, `GET /v1/admin/users/:id`
+- `PATCH /v1/admin/users/:id/status` — `{status, reason}`. `SUSPENDED` blocks sign-in, `RESTRICTED` only blocks gift redemption.
+- `DELETE /v1/admin/users/:id` — `{reason}`. Permanent; refused with `USER_HAS_OPEN_ORDERS`. Money history and audit log are kept.
 - `GET /v1/admin/economy`, `PATCH /v1/admin/economy`
 - `GET /v1/admin/ledger`, `POST /v1/admin/ledger/adjust`
-- `GET /v1/admin/missions`, `POST /v1/admin/missions`, `PATCH /v1/admin/missions/:id/status`
-- `GET /v1/admin/gifts`, `POST /v1/admin/gifts`, `PATCH /v1/admin/gifts/:id`
-- `GET /v1/admin/orders`, `POST /v1/admin/orders/:id/fulfill`
-- `GET /v1/admin/payments`, `GET /v1/admin/fraud`, `PATCH /v1/admin/fraud/:id`
+- `GET|POST /v1/admin/missions`, `PATCH|DELETE /v1/admin/missions/:id`, `PATCH /v1/admin/missions/:id/status`
+- `GET|POST /v1/admin/sponsors`, `PATCH|DELETE /v1/admin/sponsors/:id` — the webhook secret is returned once, on creation.
+- `GET|POST /v1/admin/gifts`, `PATCH|DELETE /v1/admin/gifts/:id`
+- `GET /v1/admin/orders`, `POST /v1/admin/orders/:id/fulfill`, `POST /v1/admin/orders/:id/reject` — `{reason}`, refunds coins and Stars.
+- `GET /v1/admin/ads`, `GET /v1/admin/payments`, `GET /v1/admin/fraud`, `PATCH /v1/admin/fraud/:id`
 - `GET /v1/admin/roles`, `GET /v1/admin/audit`

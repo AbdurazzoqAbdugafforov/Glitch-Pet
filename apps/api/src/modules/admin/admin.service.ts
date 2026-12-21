@@ -6,21 +6,47 @@ import {
 } from '@nestjs/common';
 import {
   AdminBalanceAdjustSchema,
+  AdminGiftSchema,
+  AdminMissionSchema,
   AdminRoleCode,
+  AdminSponsorSchema,
   CurrencyCode,
   EconomyConfig,
-  GiftCategory,
-  GiftFulfillmentMode,
-  MissionType,
+  LocaleCode,
   MissionVerificationMethod,
   ROLE_PERMISSIONS,
   RedemptionStatus,
   UserStatus,
 } from '@glitch-pet/shared';
+import crypto from 'node:crypto';
+import { z } from 'zod';
 import { LedgerService } from '../../common/ledger.service';
-import { AdminUserRecord, StoreService } from '../../common/store.service';
+import { AdminUserRecord, GiftRecord, MissionRecord, SponsorRecord, StoreService, isDemoUser } from '../../common/store.service';
 import { GiftsService } from '../gifts/gifts.service';
 import { TelegramGiftAdapter } from '../gifts/telegram-gift.adapter';
+
+/** Orders whose Stars or coins are still in motion: the player and the gift must stay until they close. */
+const OPEN_PAID_STATUSES = [
+  RedemptionStatus.PAYMENT_CONFIRMED,
+  RedemptionStatus.COINS_RESERVED,
+  RedemptionStatus.PROCESSING,
+  RedemptionStatus.FAILED,
+  RedemptionStatus.REFUND_PENDING,
+];
+
+/** First problem as `field:message`, short enough to show in the console. */
+function parse<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> {
+  const res = schema.safeParse(body);
+  if (res.success) return res.data;
+  const issue = res.error.issues[0];
+  throw new BadRequestException(`INVALID_FIELD:${issue.path.join('.') || 'body'}:${issue.message}`);
+}
+
+function requireReason(reason: unknown): string {
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (text.length < 4) throw new BadRequestException('REASON_REQUIRED');
+  return text.slice(0, 500);
+}
 
 @Injectable()
 export class AdminService {
@@ -31,8 +57,28 @@ export class AdminService {
     private readonly telegramAdapter: TelegramGiftAdapter,
   ) {}
 
+  private audit(
+    admin: AdminUserRecord,
+    action: string,
+    targetType: string,
+    targetId: string,
+    ip?: string,
+    extra: { reason?: string; before?: unknown; after?: unknown } = {},
+  ) {
+    this.store.createAuditLog({
+      adminUserId: admin.id,
+      adminEmail: admin.email,
+      actorType: 'admin',
+      action,
+      targetType,
+      targetId,
+      ipAddress: ip,
+      ...(extra as any),
+    });
+  }
+
   public getOverview() {
-    const users = Array.from(this.store.users.values());
+    const users = Array.from(this.store.users.values()).filter((u) => !isDemoUser(u.id));
     const now = Date.now();
     const dau = users.filter((u) => now - new Date(u.lastLoginAt).getTime() <= 86400_000).length;
     const wau = users.filter((u) => now - new Date(u.lastLoginAt).getTime() <= 7 * 86400_000).length;
@@ -41,7 +87,7 @@ export class AdminService {
     let totalSparkIssued = 0;
     let totalSparkSpent = 0;
     for (const w of this.store.wallets.values()) {
-      if (w.currency === CurrencyCode.SPARK) {
+      if (w.currency === CurrencyCode.SPARK && !isDemoUser(w.userId)) {
         totalSparkIssued += w.lifetimeEarned;
         totalSparkSpent += w.lifetimeSpent;
       }
@@ -79,7 +125,7 @@ export class AdminService {
         .toFixed(2),
     );
     const netConfirmedRevenueUsd = Number(
-      (confirmedAdRevenueUsd + sponsorRevenueUsd + starsRevenueUsd - giftProcurementCostUsd).toFixed(2),
+      (confirmedAdRevenueUsd + sponsorRevenueUsd + starsRevenueUsd - giftProcurementCostUsd).toFixed(4),
     );
 
     const openFraudAlerts = Array.from(this.store.fraudEvents.values()).filter(
@@ -87,7 +133,13 @@ export class AdminService {
     ).length;
 
     return {
-      users: { total: users.length, dau, wau, mau },
+      users: {
+        total: users.length,
+        dau,
+        wau,
+        mau,
+        blocked: users.filter((u) => u.status === UserStatus.SUSPENDED).length,
+      },
       economy: {
         totalSparkIssued,
         totalSparkRedeemed: deliveredOrders.reduce((s, o) => s + o.sparkAmount, 0),
@@ -125,8 +177,10 @@ export class AdminService {
           u.telegramId.includes(q) ||
           u.id.toLowerCase().includes(q),
       )
+      .sort((a, b) => b.lastLoginAt.localeCompare(a.lastLoginAt))
       .map((u) => ({
         ...u,
+        isDemo: isDemoUser(u.id),
         spark: this.store.getWallet(u.id, CurrencyCode.SPARK).available,
         dna: this.store.getWallet(u.id, CurrencyCode.DNA).available,
         giftCredits: this.store.getWallet(u.id, CurrencyCode.GIFT_CREDITS).available,
@@ -160,9 +214,8 @@ export class AdminService {
   ) {
     const user = this.store.users.get(userId);
     if (!user) throw new NotFoundException('USER_NOT_FOUND');
-    if (!reason || reason.trim().length < 4) {
-      throw new BadRequestException('REASON_REQUIRED');
-    }
+    if (!Object.values(UserStatus).includes(status)) throw new BadRequestException('INVALID_USER_STATUS');
+    reason = requireReason(reason);
     const before = user.status;
     user.status = status;
     this.store.createAuditLog({
@@ -178,6 +231,38 @@ export class AdminService {
       ipAddress: ip,
     });
     return user;
+  }
+
+  /**
+   * Deletes a player for good. Someone who opens the bot again starts as a brand-new player,
+   * so keeping a person out is what blocking is for.
+   */
+  public async deleteUser(admin: AdminUserRecord, userId: string, reason: string, ip?: string) {
+    reason = requireReason(reason);
+    const found = this.store.users.get(userId);
+    if (!found) throw new NotFoundException('USER_NOT_FOUND');
+    return this.store.withLock(`auth:tg:${found.telegramId}`, () =>
+      this.store.withLock(`redeem:user:${userId}`, async () => {
+        const user = this.store.users.get(userId);
+        if (!user) throw new NotFoundException('USER_NOT_FOUND');
+        const orders = this.gifts.getUserOrders(userId);
+        for (const o of orders) {
+          if (o.status === RedemptionStatus.WAITING_FOR_STARS) await this.gifts.cancelWaitingRedemption(userId, o.id);
+        }
+        if (orders.some((o) => OPEN_PAID_STATUSES.includes(o.status))) {
+          throw new ConflictException('USER_HAS_OPEN_ORDERS');
+        }
+        const before = {
+          username: user.username,
+          telegramId: user.telegramId,
+          spark: this.store.getWallet(userId, CurrencyCode.SPARK).available,
+          giftCredits: this.store.getWallet(userId, CurrencyCode.GIFT_CREDITS).available,
+        };
+        this.store.purgeUser(userId);
+        this.audit(admin, 'USER_DELETED', 'user', userId, ip, { reason, before });
+        return { deleted: true, userId };
+      }),
+    );
   }
 
   public updateEconomyConfig(
@@ -208,7 +293,10 @@ export class AdminService {
     this.store.economyVersions.push(next);
 
     // Sync default stars commission to gifts if updated
-    if (typeof patch.defaultStarsCommission === 'number') {
+    if (
+      typeof patch.defaultStarsCommission === 'number' &&
+      patch.defaultStarsCommission !== current.defaultStarsCommission
+    ) {
       for (const g of this.store.gifts.values()) {
         g.starsCommission = patch.defaultStarsCommission;
       }
@@ -276,175 +364,234 @@ export class AdminService {
     return res;
   }
 
-  public createGift(
-    admin: AdminUserRecord,
-    body: {
-      name: string;
-      description: string;
-      category: GiftCategory;
-      sparkPrice: number;
-      starsCommission?: number;
-      totalStock?: number | null;
-      fulfillmentMode?: GiftFulfillmentMode;
-      telegramGiftId?: string | null;
-      imageKey?: string;
-    },
-    ip?: string,
-  ) {
+  // ==========================================================================
+  // GIFTS & ORDERS
+  // ==========================================================================
+
+  public createGift(admin: AdminUserRecord, body: unknown, ip?: string) {
+    const data = parse(AdminGiftSchema, body);
     const id = this.store.newId('gift');
-    const gift = {
+    const gift: GiftRecord = {
+      ...data,
       id,
-      slug: body.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + id.slice(-4),
-      telegramGiftId: body.telegramGiftId ?? null,
-      name: body.name,
-      description: body.description,
-      category: body.category || GiftCategory.RARE,
-      imageKey: body.imageKey || 'cyber-bear',
-      sparkPrice: Math.max(100, Number(body.sparkPrice)),
-      giftCoinPrice: Math.max(10, Number((body as any).giftCoinPrice ?? Math.ceil(Number(body.sparkPrice) / 500))),
-      requirements: (body as any).requirements ?? {
-        minQualifiedReferrals: 5,
-        minPetLevel: 5,
-        minEvolutionStage: 1,
-        minBattlesWon: 3,
-        minLoginStreak: 3,
-      },
-      starsCommission: body.starsCommission ?? this.store.economy.defaultStarsCommission,
-      procurementCostStars: 25,
-      fulfillmentMode: body.fulfillmentMode ?? GiftFulfillmentMode.MANUAL_FULFILLMENT,
-      totalStock: body.totalStock ?? 100,
-      remainingStock: body.totalStock ?? 100,
+      slug: `${data.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${id.slice(-4)}`,
+      telegramGiftId: data.telegramGiftId || null,
+      sparkPrice: 0, // gifts are bought with Gift Coins only
+      totalStock: data.remainingStock,
       reservedStock: 0,
-      isEnabled: true,
     };
     this.store.gifts.set(gift.id, gift);
-    this.store.createAuditLog({
-      adminUserId: admin.id,
-      adminEmail: admin.email,
-      actorType: 'admin',
-      action: 'GIFT_CREATED',
-      targetType: 'gift',
-      targetId: gift.id,
-      after: gift,
-      ipAddress: ip,
-    });
+    this.audit(admin, 'GIFT_CREATED', 'gift', gift.id, ip, { after: gift });
     return gift;
   }
 
-  public updateGift(admin: AdminUserRecord, giftId: string, patch: any, ip?: string) {
+  public updateGift(admin: AdminUserRecord, giftId: string, body: unknown, ip?: string) {
     const gift = this.store.gifts.get(giftId);
     if (!gift) throw new NotFoundException('GIFT_NOT_FOUND');
+    const patch = parse(AdminGiftSchema.partial(), body);
     const before = { ...gift };
-    Object.assign(gift, {
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.sparkPrice !== undefined ? { sparkPrice: Number(patch.sparkPrice) } : {}),
-      ...(patch.starsCommission !== undefined ? { starsCommission: Number(patch.starsCommission) } : {}),
-      ...(patch.remainingStock !== undefined ? { remainingStock: Number(patch.remainingStock) } : {}),
-      ...(patch.isEnabled !== undefined ? { isEnabled: Boolean(patch.isEnabled) } : {}),
-    });
-    this.store.createAuditLog({
-      adminUserId: admin.id,
-      adminEmail: admin.email,
-      actorType: 'admin',
-      action: 'GIFT_UPDATED',
-      targetType: 'gift',
-      targetId: giftId,
-      before,
-      after: gift,
-      ipAddress: ip,
-    });
+    Object.assign(gift, patch);
+    if (patch.telegramGiftId !== undefined) gift.telegramGiftId = patch.telegramGiftId || null;
+    if (patch.remainingStock !== undefined) {
+      gift.totalStock =
+        patch.remainingStock === null ? null : Math.max(gift.totalStock ?? 0, patch.remainingStock);
+    }
+    this.audit(admin, 'GIFT_UPDATED', 'gift', giftId, ip, { before, after: { ...gift } });
     return gift;
+  }
+
+  public deleteGift(admin: AdminUserRecord, giftId: string, ip?: string) {
+    const gift = this.store.gifts.get(giftId);
+    if (!gift) throw new NotFoundException('GIFT_NOT_FOUND');
+    const open = [RedemptionStatus.CREATED, RedemptionStatus.WAITING_FOR_STARS, ...OPEN_PAID_STATUSES];
+    if (Array.from(this.store.redemptions.values()).some((o) => o.giftId === giftId && open.includes(o.status))) {
+      throw new ConflictException('GIFT_HAS_OPEN_ORDERS');
+    }
+    this.store.deleteFromCatalog('gifts', giftId);
+    this.audit(admin, 'GIFT_DELETED', 'gift', giftId, ip, { before: gift });
+    return { deleted: true, id: giftId };
   }
 
   public async fulfillManualOrder(admin: AdminUserRecord, orderId: string, deliveryRef: string, ip?: string) {
-    const order = this.store.redemptions.get(orderId);
-    if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
-    if (order.status !== RedemptionStatus.PROCESSING) {
-      throw new ConflictException('ORDER_NOT_IN_PROCESSING_STATE');
-    }
-
-    await this.ledger.captureReserved({
-      idempotencyKey: `gift_manual_capture:${order.id}`,
-      userId: order.userId,
-      currency: CurrencyCode.SPARK,
-      type: 'GIFT_CAPTURE',
-      amount: order.sparkAmount,
-      source: `escrow:gift:${order.id}`,
-      destination: 'system:treasury:gifts',
-      referenceId: order.id,
-    });
-
-    const gift = this.store.gifts.get(order.giftId);
-    if (gift && gift.reservedStock > 0) gift.reservedStock -= 1;
-
-    order.telegramDeliveryRef = deliveryRef || `MANUAL_${Date.now()}`;
-    order.status = RedemptionStatus.DELIVERED;
-    order.updatedAt = new Date().toISOString();
-
-    this.store.pushNotification(
-      order.userId,
-      'GIFT_DELIVERED',
-      `Gift Delivered: ${order.giftName}`,
-      `Manually verified and dispatched (Ref: ${order.telegramDeliveryRef}).`,
-    );
-
-    this.store.createAuditLog({
-      adminUserId: admin.id,
-      adminEmail: admin.email,
-      actorType: 'admin',
-      action: 'GIFT_ORDER_MANUAL_FULFILLED',
-      targetType: 'gift_redemption',
-      targetId: orderId,
+    const order = await this.gifts.completeManualOrder(orderId, String(deliveryRef ?? '').slice(0, 200));
+    this.audit(admin, 'GIFT_ORDER_MANUAL_FULFILLED', 'gift_redemption', orderId, ip, {
       after: { status: order.status, deliveryRef: order.telegramDeliveryRef },
-      ipAddress: ip,
     });
     return order;
   }
 
-  public createMission(
-    admin: AdminUserRecord,
-    body: {
-      code: string;
-      type: MissionType;
-      titleFallback: string;
-      descriptionFallback: string;
-      rewardAmount: number;
-      bonusDna?: number;
-      verificationMethod?: MissionVerificationMethod;
-      sponsorName?: string;
-    },
-    ip?: string,
-  ) {
+  public async rejectOrder(admin: AdminUserRecord, orderId: string, reason: string, ip?: string) {
+    reason = requireReason(reason);
+    const order = await this.gifts.rejectOrder(orderId, reason);
+    this.audit(admin, 'GIFT_ORDER_REJECTED', 'gift_redemption', orderId, ip, {
+      reason,
+      after: { status: order.status },
+    });
+    return order;
+  }
+
+  // ==========================================================================
+  // MISSIONS
+  // ==========================================================================
+
+  /** `currentCompletions` on the seeded missions started from invented numbers, so count the real ones. */
+  public listMissions() {
+    const done = new Map<string, number>();
+    for (const c of this.store.missionCompletions) done.set(c.missionId, (done.get(c.missionId) ?? 0) + 1);
+    return Array.from(this.store.missions.values()).map((m) => ({ ...m, realCompletions: done.get(m.id) ?? 0 }));
+  }
+
+  /** Mission fields that come straight from the admin form. */
+  private missionFields(body: unknown) {
+    const f = parse(AdminMissionSchema, body);
+    if (f.verificationMethod === MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION && !this.store.sponsors.has(f.sponsorId!)) {
+      throw new BadRequestException('SPONSOR_NOT_FOUND');
+    }
+    const verificationConfig: Record<string, unknown> = {};
+    if (f.url) verificationConfig.url = f.url;
+    if (f.verificationMethod === MissionVerificationMethod.AUTOMATIC_GAME_STATE) {
+      delete verificationConfig.url;
+      verificationConfig[f.metric!] = f.target;
+    } else if (f.verificationMethod === MissionVerificationMethod.TELEGRAM_CHANNEL_MEMBER) {
+      verificationConfig.chatId = f.chatId;
+      if (!f.url && f.chatId!.startsWith('@')) verificationConfig.url = `https://t.me/${f.chatId!.slice(1)}`;
+    } else if (f.verificationMethod === MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION) {
+      verificationConfig.sponsorId = f.sponsorId;
+    }
+    const filled = (t: Partial<Record<LocaleCode, string>>) =>
+      Object.fromEntries(Object.entries(t).filter(([, v]) => v)) as Partial<Record<LocaleCode, string>>;
+    const sponsor =
+      f.verificationMethod === MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION
+        ? this.store.sponsors.get(f.sponsorId!)
+        : undefined;
+    return {
+      type: f.type,
+      titleI18n: filled(f.title),
+      descriptionI18n: filled(f.description),
+      rewardCurrency: f.rewardCurrency,
+      rewardAmount: f.rewardAmount,
+      bonusDna: f.bonusDna,
+      verificationMethod: f.verificationMethod,
+      verificationConfig,
+      globalMaxCompletions: f.globalMaxCompletions ?? undefined,
+      sponsorName: sponsor?.name,
+      sponsorCampaignId: sponsor?.id,
+    };
+  }
+
+  private static anyText(t: Partial<Record<LocaleCode, string>>): string {
+    return t.en || t.ru || t.uz || '';
+  }
+
+  public createMission(admin: AdminUserRecord, body: unknown, ip?: string) {
+    const fields = this.missionFields(body);
+    const titleFallback = AdminService.anyText(fields.titleI18n);
+    if (!titleFallback) throw new BadRequestException('INVALID_FIELD:title:TITLE_REQUIRED');
     const id = this.store.newId('mis');
-    const mission = {
+    const mission: MissionRecord = {
+      ...fields,
       id,
-      code: body.code || `mission_${id.slice(-6)}`,
-      type: body.type || MissionType.DAILY,
-      status: 'ACTIVE' as const,
-      titleKey: `missions.${body.code}.title`,
-      descriptionKey: `missions.${body.code}.desc`,
-      titleFallback: body.titleFallback,
-      descriptionFallback: body.descriptionFallback,
-      rewardCurrency: CurrencyCode.SPARK,
-      rewardAmount: Number(body.rewardAmount),
-      bonusDna: Number(body.bonusDna || 0),
-      verificationMethod: body.verificationMethod || MissionVerificationMethod.AUTOMATIC_GAME_STATE,
+      code: `custom_${id.slice(-8)}`,
+      status: 'ACTIVE',
+      titleKey: `missions.${id}.title`,
+      descriptionKey: `missions.${id}.desc`,
+      titleFallback,
+      descriptionFallback: AdminService.anyText(fields.descriptionI18n),
       maxCompletionsPerUser: 1,
       currentCompletions: 0,
-      sponsorName: body.sponsorName,
     };
     this.store.missions.set(mission.id, mission);
-    this.store.createAuditLog({
-      adminUserId: admin.id,
-      adminEmail: admin.email,
-      actorType: 'admin',
-      action: 'MISSION_CREATED',
-      targetType: 'mission',
-      targetId: mission.id,
-      after: mission,
-      ipAddress: ip,
-    });
+    this.audit(admin, 'MISSION_CREATED', 'mission', mission.id, ip, { after: { ...mission } });
     return mission;
+  }
+
+  public updateMission(admin: AdminUserRecord, id: string, body: unknown, ip?: string) {
+    const mission = this.store.missions.get(id);
+    if (!mission) throw new NotFoundException('MISSION_NOT_FOUND');
+    const fields = this.missionFields(body);
+    const before = { ...mission };
+    Object.assign(mission, fields);
+    // Built-in missions keep their translated text for the languages left empty.
+    if (mission.code.startsWith('custom_')) {
+      const title = AdminService.anyText(fields.titleI18n);
+      if (!title) {
+        Object.assign(mission, before);
+        throw new BadRequestException('INVALID_FIELD:title:TITLE_REQUIRED');
+      }
+      mission.titleFallback = title;
+      mission.descriptionFallback = AdminService.anyText(fields.descriptionI18n);
+    }
+    this.audit(admin, 'MISSION_UPDATED', 'mission', id, ip, { before, after: { ...mission } });
+    return mission;
+  }
+
+  public setMissionStatus(admin: AdminUserRecord, id: string, status: MissionRecord['status'], ip?: string) {
+    if (!['ACTIVE', 'PAUSED', 'ENDED'].includes(status)) throw new BadRequestException('INVALID_MISSION_STATUS');
+    const mission = this.store.missions.get(id);
+    if (!mission) throw new NotFoundException('MISSION_NOT_FOUND');
+    const before = mission.status;
+    mission.status = status;
+    this.audit(admin, 'MISSION_STATUS_CHANGED', 'mission', id, ip, { before: { status: before }, after: { status } });
+    return mission;
+  }
+
+  public deleteMission(admin: AdminUserRecord, id: string, ip?: string) {
+    const mission = this.store.missions.get(id);
+    if (!mission) throw new NotFoundException('MISSION_NOT_FOUND');
+    this.store.deleteFromCatalog('missions', id);
+    this.audit(admin, 'MISSION_DELETED', 'mission', id, ip, { before: mission });
+    return { deleted: true, id };
+  }
+
+  // ==========================================================================
+  // SPONSORS
+  // ==========================================================================
+
+  /** The webhook secret is shown once, when the sponsor is created. */
+  private sponsorView(s: SponsorRecord) {
+    const { webhookSecret: _secret, spentUsd, ...rest } = s;
+    const conversions = this.store.missionCompletions.filter((c) => c.verifiedBy === `sponsor:${s.id}`).length;
+    return { ...rest, paidUsd: spentUsd, conversions };
+  }
+
+  public listSponsors() {
+    return Array.from(this.store.sponsors.values()).map((s) => this.sponsorView(s));
+  }
+
+  public createSponsor(admin: AdminUserRecord, body: unknown, ip?: string) {
+    const { paidUsd, ...data } = parse(AdminSponsorSchema, body);
+    const sponsor: SponsorRecord = {
+      ...data,
+      id: this.store.newId('spon'),
+      spentUsd: paidUsd,
+      webhookSecret: crypto.randomBytes(32).toString('hex'),
+      createdAt: new Date().toISOString(),
+    };
+    this.store.sponsors.set(sponsor.id, sponsor);
+    this.audit(admin, 'SPONSOR_CREATED', 'sponsor', sponsor.id, ip, { after: this.sponsorView(sponsor) });
+    return { sponsor: this.sponsorView(sponsor), webhookSecret: sponsor.webhookSecret };
+  }
+
+  public updateSponsor(admin: AdminUserRecord, id: string, body: unknown, ip?: string) {
+    const sponsor = this.store.sponsors.get(id);
+    if (!sponsor) throw new NotFoundException('SPONSOR_NOT_FOUND');
+    const { paidUsd, ...data } = parse(AdminSponsorSchema, body);
+    const before = this.sponsorView(sponsor);
+    Object.assign(sponsor, data, { spentUsd: paidUsd });
+    const after = this.sponsorView(sponsor);
+    this.audit(admin, 'SPONSOR_UPDATED', 'sponsor', id, ip, { before, after });
+    return { sponsor: after };
+  }
+
+  public deleteSponsor(admin: AdminUserRecord, id: string, ip?: string) {
+    const sponsor = this.store.sponsors.get(id);
+    if (!sponsor) throw new NotFoundException('SPONSOR_NOT_FOUND');
+    if (Array.from(this.store.missions.values()).some((m) => m.sponsorCampaignId === id)) {
+      throw new ConflictException('SPONSOR_HAS_MISSIONS');
+    }
+    this.store.deleteFromCatalog('sponsors', id);
+    this.audit(admin, 'SPONSOR_DELETED', 'sponsor', id, ip, { before: this.sponsorView(sponsor) });
+    return { deleted: true, id };
   }
 
   public resolveFraudEvent(

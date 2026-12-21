@@ -21,6 +21,7 @@ export interface ViewProps {
   profile: any;
   onRefresh: () => void;
   t: (k: string) => string;
+  locale: Locale;
   notify: (msg: string, tone?: 'success' | 'error') => void;
   fail: (err: unknown) => void;
   goTo: (tab: TabKey) => void;
@@ -94,7 +95,7 @@ export default function App() {
           <PetAvatar speciesSlug="volt-kit" mood="happy" size={126} />
         </Reactor>
         <h1 className="mt-7 text-3xl font-black tracking-tight text-white">Glitch Pet</h1>
-        <p className="mt-1.5 text-sm font-semibold text-ink-soft">{authError ?? t('loading')}</p>
+        <p className="mt-1.5 text-sm font-semibold text-ink-soft">{authError ? errorText(authError, t) : t('loading')}</p>
       </div>
     );
   }
@@ -172,7 +173,7 @@ export default function App() {
     );
   }
 
-  const viewProps: ViewProps = { profile, onRefresh: refreshAll, t, notify, fail, goTo: setTab };
+  const viewProps: ViewProps = { profile, onRefresh: refreshAll, t, locale, notify, fail, goTo: setTab };
   const readyCount = profile.collectionStats?.petsReturned ?? 0;
 
   const tabs: { key: TabKey; label: string; icon: React.ElementType; badge?: number }[] = [
@@ -256,7 +257,6 @@ export default function App() {
       <ProfileSheet
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
-        locale={locale}
         setLocale={setLocale}
         {...viewProps}
       />

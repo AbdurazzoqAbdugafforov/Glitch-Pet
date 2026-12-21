@@ -786,7 +786,8 @@ export class EngagementService {
   // ==========================================================================
 
   public getLeaderboard(category: 'power' | 'spark' | 'battles' | 'referrals' = 'power') {
-    const rows = Array.from(this.store.users.values()).map((u) => {
+    const players = Array.from(this.store.users.values()).filter((u) => u.status !== UserStatus.SUSPENDED);
+    const rows = players.map((u) => {
       const pets = this.game.getUserPets(u.id);
       const maxPower = Math.max(0, ...pets.map((p) => p.power));
       const spark = this.store.getWallet(u.id, CurrencyCode.SPARK).available;
