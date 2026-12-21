@@ -55,6 +55,10 @@ export interface GiftDeliveryResult {
   isSandbox: boolean;
 }
 
+/** 'unavailable': Telegram could not tell us, which is not the player's fault. */
+export type ChannelMembership = 'member' | 'not_member' | 'unavailable';
+export type ChannelProblem = 'CHANNEL_NOT_FOUND' | 'CHANNEL_BOT_NOT_ADMIN' | 'CHANNEL_CHECK_FAILED';
+
 export interface IGiftProviderAdapter {
   readonly mode: 'telegram' | 'sandbox';
   createStarsInvoiceLink(req: TelegramInvoiceRequest): Promise<{ invoiceUrl: string; isSandbox: boolean }>;
@@ -62,7 +66,8 @@ export interface IGiftProviderAdapter {
   refundStarPayment(telegramUserId: string, telegramPaymentChargeId: string): Promise<{ ok: boolean; error?: string }>;
   getAvailableGifts(): Promise<{ ok: boolean; gifts: TelegramGiftMeta[] }>;
   downloadGiftStickerFile(fileId: string): Promise<ProxiedStickerFile | null>;
-  verifyChannelMembership(telegramUserId: string, chatId: string): Promise<boolean>;
+  verifyChannelMembership(telegramUserId: string, chatId: string): Promise<ChannelMembership>;
+  checkChannelAccess(chatId: string): Promise<ChannelProblem | null>;
 }
 
 /**
@@ -336,16 +341,39 @@ export class TelegramGiftAdapter implements IGiftProviderAdapter {
     return { ok: res.ok, sandbox: false, error: res.description };
   }
 
-  public async verifyChannelMembership(telegramUserId: string, chatId: string): Promise<boolean> {
+  public async verifyChannelMembership(telegramUserId: string, chatId: string): Promise<ChannelMembership> {
     if (this.mode === 'sandbox') {
       // In sandbox mode, allow verification explicitly marked as sandbox
-      return true;
+      return 'member';
     }
-    const res = await this.callTelegramApi<{ status: string }>('getChatMember', {
+    const res = await this.callTelegramApi<{ status: string; is_member?: boolean }>('getChatMember', {
       chat_id: chatId,
       user_id: Number(telegramUserId),
     });
-    if (!res.ok || !res.result) return false;
-    return ['member', 'administrator', 'creator'].includes(res.result.status);
+    const status = res.result?.status ?? '';
+    if (['member', 'administrator', 'creator'].includes(status)) return 'member';
+    if (status === 'restricted' && res.result?.is_member) return 'member';
+
+    // Telegram only answers reliably for a bot that is an admin of the channel,
+    // so a "no" from any other bot must not be blamed on the player.
+    const problem = await this.checkChannelAccess(chatId);
+    if (problem) {
+      this.logger.warn(`Channel mission can't be checked in ${chatId}: ${problem} (${res.description ?? status})`);
+      return 'unavailable';
+    }
+    return 'not_member';
+  }
+
+  /** What stops the bot from checking subscriptions in this channel, or null when it can. */
+  public async checkChannelAccess(chatId: string): Promise<ChannelProblem | null> {
+    if (this.mode === 'sandbox') return null;
+    const res = await this.callTelegramApi<{ status: string }>('getChatMember', {
+      chat_id: chatId,
+      user_id: Number((process.env.TELEGRAM_BOT_TOKEN || '').split(':')[0]),
+    });
+    if (res.ok) return res.result?.status === 'administrator' ? null : 'CHANNEL_BOT_NOT_ADMIN';
+    if (/chat not found/i.test(res.description ?? '')) return 'CHANNEL_NOT_FOUND';
+    if (res.error_code === 400 || res.error_code === 403) return 'CHANNEL_BOT_NOT_ADMIN';
+    return 'CHANNEL_CHECK_FAILED';
   }
 }

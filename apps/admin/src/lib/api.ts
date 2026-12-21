@@ -18,7 +18,7 @@ export function setSessionEndHandler(fn: () => void) {
   onSessionEnd = fn;
 }
 
-const ERRORS: Record<string, string> = {
+export const ERRORS: Record<string, string> = {
   INVALID_ADMIN_CREDENTIALS: 'Email yoki parol noto‘g‘ri',
   ADMIN_ACCOUNT_TEMPORARILY_LOCKED: 'Ko‘p xato urinish: 15 daqiqadan keyin qayta kiring',
   MFA_CODE_REQUIRED_OR_INVALID: 'MFA kodi kerak yoki noto‘g‘ri',
@@ -34,6 +34,10 @@ const ERRORS: Record<string, string> = {
   METRIC_DOES_NOT_FIT_DAILY: 'Bu shart kunlik vazifaga mos emas: hisobi har kuni yangilanmaydi',
   METRIC_DOES_NOT_FIT_WEEKLY: 'Bu shart haftalik vazifaga mos emas: hisobi hech qachon yangilanmaydi',
   CHANNEL_REQUIRED: 'Kanal nomini yozing, masalan @kanal',
+  CHANNEL_NOT_FOUND: 'Telegram bunday kanalni topmadi. Kanal nomini tekshiring',
+  CHANNEL_BOT_NOT_ADMIN: 'Bot bu kanalda admin emas, obunani tekshira olmaydi. Uni kanalga admin qilib qo‘shing',
+  CHANNEL_LINK_MISMATCH: 'Havola boshqa kanalga olib boradi. “Tahrirlash”ni ochib, qayta saqlang',
+  CHANNEL_CHECK_FAILED: 'Telegram javob bermadi, holat noma’lum',
   URL_REQUIRED: 'Havolani yozing',
   SPONSOR_REQUIRED: 'Homiyni tanlang',
   MISSING_PERMISSION: 'Sizning rolingizda bunga ruxsat yo‘q',

@@ -142,11 +142,12 @@ export class EngagementService {
       } else if (mission.verificationMethod === MissionVerificationMethod.TELEGRAM_CHANNEL_MEMBER) {
         const user = this.store.users.get(userId)!;
         const cfg = (mission.verificationConfig ?? {}) as Record<string, any>;
-        const isMember = await this.telegramAdapter.verifyChannelMembership(
+        const membership = await this.telegramAdapter.verifyChannelMembership(
           user.telegramId,
           String(cfg.chatId || '@GlitchPetOfficial'),
         );
-        if (!isMember) throw new ConflictException('TELEGRAM_CHANNEL_MEMBERSHIP_NOT_VERIFIED');
+        if (membership === 'unavailable') throw new ServiceUnavailableException('CHANNEL_CHECK_UNAVAILABLE');
+        if (membership === 'not_member') throw new ConflictException('TELEGRAM_CHANNEL_MEMBERSHIP_NOT_VERIFIED');
       }
 
       return this.payoutMissionConversion({

@@ -1241,7 +1241,7 @@ export class StoreService {
         titleKey: 'missions.sponsor_channel.title',
         descriptionKey: 'missions.sponsor_channel.desc',
         titleFallback: 'Join Official Channel',
-        descriptionFallback: 'Subscribe to @GlitchPetOfficial on Telegram and verify membership.',
+        descriptionFallback: 'Subscribe to our Telegram channel, then check.',
         rewardCurrency: CurrencyCode.SPARK,
         rewardAmount: 2200,
         bonusDna: 15,

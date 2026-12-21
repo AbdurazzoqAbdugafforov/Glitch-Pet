@@ -95,14 +95,22 @@ export class AdminController {
 
   @Post('missions')
   @RequirePermission('missions:write')
-  createMission(@Req() req: any, @Body() body: any) {
+  async createMission(@Req() req: any, @Body() body: any) {
+    await this.admin.requireWorkingChannel(body);
     return this.admin.createMission(req.admin, body, req.ip);
   }
 
   @Patch('missions/:id')
   @RequirePermission('missions:write')
-  updateMission(@Req() req: any, @Param('id') id: string, @Body() body: unknown) {
+  async updateMission(@Req() req: any, @Param('id') id: string, @Body() body: unknown) {
+    await this.admin.requireWorkingChannel(body);
     return this.admin.updateMission(req.admin, id, body, req.ip);
+  }
+
+  @Get('missions/:id/channel')
+  @RequirePermission('missions:read')
+  missionChannel(@Param('id') id: string) {
+    return this.admin.missionChannelStatus(id);
   }
 
   @Patch('missions/:id/status')

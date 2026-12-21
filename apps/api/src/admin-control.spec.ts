@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JwtService } from '@nestjs/jwt';
 import { AdminRoleCode, CurrencyCode, ROLE_PERMISSIONS, RedemptionStatus, UserStatus } from '@glitch-pet/shared';
 import { PlayerAuthGuard } from './common/auth.guard';
@@ -227,5 +227,71 @@ describe('Admin control: missions, players, gifts, sponsors', () => {
     const can = (r: AdminRoleCode) => ROLE_PERMISSIONS[r].includes('users:delete');
     expect([can(AdminRoleCode.SUPER_ADMIN), can(AdminRoleCode.ADMIN)]).toEqual([true, true]);
     expect([can(AdminRoleCode.MODERATOR), can(AdminRoleCode.FINANCE_MANAGER), can(AdminRoleCode.SUPPORT_AGENT)]).toEqual([false, false, false]);
+  });
+});
+
+describe('Channel missions', () => {
+  const BOT = 123456;
+  let engagement: EngagementService;
+  let admin: AdminService;
+  let store: StoreService;
+  let userId: string;
+  /** Telegram's answers by user id. */
+  let telegram: Record<number, object>;
+  const failed = (description: string) => ({ ok: false, error_code: 400, description: `Bad Request: ${description}` });
+  const as = (status: string, more = {}) => ({ ok: true, result: { status, ...more } });
+
+  beforeEach(async () => {
+    process.env.SANDBOX_MODE = 'true';
+    store = new StoreService();
+    const ledger = new LedgerService(store);
+    const adapter = new TelegramGiftAdapter();
+    engagement = new EngagementService(store, ledger, new GameService(store, ledger), adapter);
+    admin = new AdminService(store, ledger, new GiftsService(store, ledger, adapter), adapter);
+    userId = (await new AuthService(store, ledger, new JwtService({})).authenticateSandbox({ telegramId: '7001', username: 'p' })).user.id;
+    process.env.GIFT_PROVIDER_MODE = 'telegram';
+    process.env.TELEGRAM_BOT_TOKEN = `${BOT}:FAKE_FOR_THIS_TEST`;
+    telegram = { [BOT]: as('administrator'), 7001: as('member') };
+    vi.stubGlobal('fetch', async (_url: string, init: any) => ({ json: async () => telegram[JSON.parse(init.body).user_id] }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    process.env.GIFT_PROVIDER_MODE = 'sandbox';
+  });
+
+  const claim = () => engagement.verifyAndClaimMission(userId, 'mis_sponsor_channel');
+  const form = (chatId: string, url?: string) => ({
+    type: 'SPONSORED', title: { uz: 'Kanal' }, description: {}, rewardCurrency: 'SPARK', rewardAmount: 10, bonusDna: 0,
+    verificationMethod: 'TELEGRAM_CHANNEL_MEMBER', chatId, url,
+  });
+
+  it('pays a subscriber, also one with limited rights', async () => {
+    telegram[7001] = as('restricted', { is_member: true });
+    await expect(claim()).resolves.toBeTruthy();
+  });
+
+  it('asks a player who has not joined to join', async () => {
+    for (const answer of [as('left'), failed('user not found')]) {
+      telegram[7001] = answer;
+      await expect(claim()).rejects.toThrow('TELEGRAM_CHANNEL_MEMBERSHIP_NOT_VERIFIED');
+    }
+  });
+
+  it('does not blame the player when the bot cannot check the channel', async () => {
+    telegram[7001] = failed('member list is inaccessible');
+    telegram[BOT] = failed('member list is inaccessible');
+    await expect(claim()).rejects.toThrow('CHANNEL_CHECK_UNAVAILABLE');
+    expect(await admin.missionChannelStatus('mis_sponsor_channel')).toEqual({ problem: 'CHANNEL_BOT_NOT_ADMIN' });
+    await expect(admin.requireWorkingChannel(form('@mychannel'))).rejects.toThrow('CHANNEL_BOT_NOT_ADMIN');
+    telegram[BOT] = failed('chat not found');
+    await expect(admin.requireWorkingChannel(form('@mychannel'))).rejects.toThrow('CHANNEL_NOT_FOUND');
+  });
+
+  it('keeps the link on the same channel the bot checks', async () => {
+    const boss = store.adminUsers.get('adm_super')!;
+    const m = admin.updateMission(boss, 'mis_sponsor_channel', form('https://t.me/mychannel', 'https://t.me/GlitchPetOfficial'));
+    expect(m.verificationConfig).toEqual({ chatId: '@mychannel', url: 'https://t.me/mychannel' });
+    (m.verificationConfig as any).url = 'https://t.me/another';
+    expect(await admin.missionChannelStatus(m.id)).toEqual({ problem: 'CHANNEL_LINK_MISMATCH' });
   });
 });

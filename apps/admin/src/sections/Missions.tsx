@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
-import { adminApi, send } from '../lib/api';
+import { ERRORS, adminApi, send } from '../lib/api';
 import { BUILTIN_MISSIONS, CURRENCY } from '../lib/labels';
 import { Badge, Button, Field, Input, Loaded, Modal, Page, Select, fmt, useUi } from '../components/ui';
 
@@ -55,6 +55,18 @@ function rule(m: any): string {
   return `Homiy: ${m.sponsorName ?? '—'}`;
 }
 
+/** Says whether the bot can really check subscriptions in this mission's channel. */
+const ChannelStatus: React.FC<{ id: string }> = ({ id }) => {
+  const q = useQuery({ queryKey: ['adm-mission-channel', id], queryFn: () => adminApi(`/v1/admin/missions/${id}/channel`), retry: false });
+  if (!q.data) return null;
+  const { problem } = q.data;
+  return (
+    <p className={`mt-1 text-xs font-medium ${problem ? 'text-rose-300' : 'text-spark'}`}>
+      {problem ? ERRORS[problem] ?? problem : 'Bot bu kanalda obunani tekshira oladi'}
+    </p>
+  );
+};
+
 const MissionForm: React.FC<{ mission: any | null; onClose: () => void }> = ({ mission, onClose }) => {
   const { run } = useUi();
   const cfg = mission?.verificationConfig ?? {};
@@ -80,6 +92,8 @@ const MissionForm: React.FC<{ mission: any | null; onClose: () => void }> = ({ m
   const metric = fits(f.metric, f.type) ? f.metric : metrics[0];
   const builtIn = mission && !String(mission.code).startsWith('custom_');
   const method = f.verificationMethod;
+  // Only a private channel (id like -100…) needs its own invite link.
+  const publicChannel = method === 'TELEGRAM_CHANNEL_MEMBER' && !f.chatId.trim().startsWith('-');
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,7 +109,7 @@ const MissionForm: React.FC<{ mission: any | null; onClose: () => void }> = ({ m
       verificationMethod: method,
       globalMaxCompletions: f.limit ? Number(f.limit) : null,
       ...(method === 'AUTOMATIC_GAME_STATE' && { metric, target: Number(f.target) }),
-      ...(method === 'TELEGRAM_CHANNEL_MEMBER' && { chatId: f.chatId.trim() || undefined, url }),
+      ...(method === 'TELEGRAM_CHANNEL_MEMBER' && { chatId: f.chatId.trim() || undefined, url: publicChannel ? undefined : url }),
       ...(method === 'MANUAL_REVIEW' && { url }),
       ...(method === 'SIGNED_WEBHOOK_CONVERSION' && { sponsorId: f.sponsorId || undefined, url }),
     };
@@ -163,8 +177,8 @@ const MissionForm: React.FC<{ mission: any | null; onClose: () => void }> = ({ m
             </>
           )}
           {method === 'TELEGRAM_CHANNEL_MEMBER' && (
-            <Field label="Kanal" hint="Bot shu kanalda admin bo‘lishi shart, aks holda obunani tekshira olmaydi.">
-              <Input required value={f.chatId} onChange={(e) => set({ chatId: e.target.value })} placeholder="@kanal" />
+            <Field label="Kanal" hint="Avval botni shu kanalga admin qiling, aks holda vazifa saqlanmaydi. Yopiq kanal uchun -100… ID yozing.">
+              <Input required value={f.chatId} onChange={(e) => set({ chatId: e.target.value })} placeholder="@kanal yoki https://t.me/kanal" />
             </Field>
           )}
           {method === 'SIGNED_WEBHOOK_CONVERSION' && (
@@ -175,7 +189,7 @@ const MissionForm: React.FC<{ mission: any | null; onClose: () => void }> = ({ m
               </Select>
             </Field>
           )}
-          {method !== 'AUTOMATIC_GAME_STATE' && (
+          {method !== 'AUTOMATIC_GAME_STATE' && !publicChannel && (
             <Field
               label="Havola"
               hint={method === 'MANUAL_REVIEW' ? 'Mukofot tekshiruvsiz beriladi, shuning uchun kichik mukofot qo‘ying.' : undefined}
@@ -260,6 +274,7 @@ export const MissionsSection: React.FC = () => {
                           {rule(m)} · <span className="text-spark">+{fmt(m.rewardAmount)} {CURRENCY[m.rewardCurrency]}</span>
                           {m.bonusDna > 0 && ` +${m.bonusDna} DNA`} · {fmt(m.realCompletions)} marta bajarilgan
                         </div>
+                        {m.verificationMethod === 'TELEGRAM_CHANNEL_MEMBER' && <ChannelStatus id={m.id} />}
                       </div>
                       <div className="flex gap-2">
                         <Button small onClick={() => setForm({ mission: m })}>Tahrirlash</Button>

@@ -677,7 +677,14 @@ export const AdminMissionSchema = z
     verificationMethod: z.nativeEnum(MissionVerificationMethod),
     metric: z.enum(Object.keys(MISSION_METRICS) as [MissionMetric, ...MissionMetric[]]).optional(),
     target: z.number().int().min(1).max(1_000_000).optional(),
-    chatId: z.string().trim().regex(/^(@[A-Za-z0-9_]{4,64}|-\d{5,20})$/).optional(),
+    // Takes "@name", "name" or a public t.me link; private channels go by their -100… id.
+    chatId: z
+      .string()
+      .trim()
+      .transform((v) => v.replace(/^(https?:\/\/)?t\.me\//i, '').replace(/\/$/, ''))
+      .transform((v) => (/^[A-Za-z]\w+$/.test(v) ? `@${v}` : v))
+      .pipe(z.string().regex(/^(@[A-Za-z0-9_]{4,64}|-\d{5,20})$/, 'CHANNEL_REQUIRED'))
+      .optional(),
     url: HttpsUrlSchema.optional(),
     sponsorId: z.string().max(80).optional(),
     globalMaxCompletions: z.number().int().min(1).max(10_000_000).nullish(),

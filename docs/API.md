@@ -56,7 +56,7 @@ Base URL: `/v1`
 - `DELETE /v1/admin/users/:id` — `{reason}`. Permanent; refused with `USER_HAS_OPEN_ORDERS`. Money history and audit log are kept.
 - `GET /v1/admin/economy`, `PATCH /v1/admin/economy`
 - `GET /v1/admin/ledger`, `POST /v1/admin/ledger/adjust`
-- `GET|POST /v1/admin/missions`, `PATCH|DELETE /v1/admin/missions/:id`, `PATCH /v1/admin/missions/:id/status`
+- `GET|POST /v1/admin/missions`, `PATCH|DELETE /v1/admin/missions/:id`, `PATCH /v1/admin/missions/:id/status`, `GET /v1/admin/missions/:id/channel` — `{problem}`, null when the bot can check subscriptions
 - `GET|POST /v1/admin/sponsors`, `PATCH|DELETE /v1/admin/sponsors/:id` — the webhook secret is returned once, on creation.
 - `GET|POST /v1/admin/gifts`, `PATCH|DELETE /v1/admin/gifts/:id`
 - `GET /v1/admin/orders`, `POST /v1/admin/orders/:id/fulfill`, `POST /v1/admin/orders/:id/reject` — `{reason}`, refunds coins and Stars.

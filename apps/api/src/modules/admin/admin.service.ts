@@ -454,7 +454,8 @@ export class AdminService {
       verificationConfig[f.metric!] = f.target;
     } else if (f.verificationMethod === MissionVerificationMethod.TELEGRAM_CHANNEL_MEMBER) {
       verificationConfig.chatId = f.chatId;
-      if (!f.url && f.chatId!.startsWith('@')) verificationConfig.url = `https://t.me/${f.chatId!.slice(1)}`;
+      // A public channel's link always follows its name, so players join the channel the bot checks.
+      if (f.chatId!.startsWith('@')) verificationConfig.url = `https://t.me/${f.chatId!.slice(1)}`;
     } else if (f.verificationMethod === MissionVerificationMethod.SIGNED_WEBHOOK_CONVERSION) {
       verificationConfig.sponsorId = f.sponsorId;
     }
@@ -477,6 +478,26 @@ export class AdminService {
       sponsorName: sponsor?.name,
       sponsorCampaignId: sponsor?.id,
     };
+  }
+
+  /** Refuses a channel mission that nobody could complete. A Telegram outage doesn't block saving. */
+  public async requireWorkingChannel(body: unknown) {
+    const f = parse(AdminMissionSchema, body);
+    if (f.verificationMethod !== MissionVerificationMethod.TELEGRAM_CHANNEL_MEMBER) return;
+    const problem = await this.telegramAdapter.checkChannelAccess(f.chatId!);
+    if (problem && problem !== 'CHANNEL_CHECK_FAILED') throw new ConflictException(problem);
+  }
+
+  /** Whether players can really complete this channel mission right now. */
+  public async missionChannelStatus(id: string) {
+    const cfg = (this.store.missions.get(id)?.verificationConfig ?? {}) as Record<string, any>;
+    if (!cfg.chatId) throw new NotFoundException('MISSION_NOT_FOUND');
+    const chatId = String(cfg.chatId);
+    const linked = String(cfg.url ?? '').match(/^https:\/\/t\.me\/(\w+)\/?$/)?.[1];
+    if (chatId.startsWith('@') && linked && linked.toLowerCase() !== chatId.slice(1).toLowerCase()) {
+      return { problem: 'CHANNEL_LINK_MISMATCH' };
+    }
+    return { problem: await this.telegramAdapter.checkChannelAccess(chatId) };
   }
 
   private static anyText(t: Partial<Record<LocaleCode, string>>): string {
